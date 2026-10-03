@@ -31,6 +31,10 @@ const AGENT_NAMES: Record<string, string> = {
   gemini: 'Gemini',
   chatgpt: 'ChatGPT',
   groq: 'Groq',
+  perplexity: 'Perplexity',
+  grok: 'Grok',
+  mistral: 'Mistral',
+  copilot: 'Copilot',
 }
 
 function buildMessages(
