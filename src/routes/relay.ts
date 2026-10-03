@@ -68,7 +68,7 @@ async function callGemini(system: string, user: string): Promise<string> {
 async function callClaude(system: string, user: string): Promise<string> {
   if (!anthropic) throw new Error('ANTHROPIC_API_KEY not configured')
   const msg = await anthropic.messages.create({
-    model: 'claude-opus-4-5',
+    model: 'claude-opus-4-7',
     max_tokens: 2048,
     system,
     messages: [{ role: 'user', content: user }],
@@ -110,6 +110,7 @@ relay.post('/', async (c) => {
     const target = safeTarget.toLowerCase()
 
     let response: string
+    let usedFallback = false
 
     if (target === 'gemini' && process.env.GEMINI_API_KEY) {
       try {
@@ -118,6 +119,7 @@ relay.post('/', async (c) => {
       } catch (err: any) {
         console.warn('⚠ Gemini failed, falling back to Groq:', err.message)
         response = await callGroq(system, user)
+        usedFallback = true
         console.log('✓ Groq fallback responded for @gemini')
       }
     } else if (target === 'claude' && anthropic) {
@@ -127,6 +129,7 @@ relay.post('/', async (c) => {
       } catch (err: any) {
         console.warn('⚠ Claude API failed, falling back to Groq:', err.message)
         response = await callGroq(system, user)
+        usedFallback = true
         console.log('✓ Groq fallback responded for @claude')
       }
     } else if (target === 'groq') {
@@ -148,7 +151,7 @@ relay.post('/', async (c) => {
         .catch((e) => console.error('✗ Email failed:', e))
     }
 
-    return c.json({ response, agent: safeTarget })
+    return c.json({ response, agent: safeTarget, usedFallback })
 
   } catch (e: any) {
     console.error('✗ Relay error:', e)
