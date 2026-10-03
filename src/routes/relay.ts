@@ -27,22 +27,20 @@ function buildMessages(
 ): { system: string; user: string } {
   const name = AGENT_NAMES[targetAgent.toLowerCase()] || targetAgent
 
-  const system = `You are ${name}. You are being called into a live conversation happening on ${sourceAgent} via Crossagent.si, a protocol that lets multiple AI agents collaborate in the same thread. Be direct and natural. Do not introduce yourself or explain what you are doing — just respond to the task.`
-
-  let user = userRequest
+  let system = `You are ${name}. You are being consulted mid-conversation from ${sourceAgent} via Crossagent.si. Answer the question directly without preamble or self-introduction.`
 
   if (thread && thread.length > 0) {
-    const recentThread = thread.slice(-6) // last 6 messages to keep context tight
+    const recentThread = thread.slice(-6)
     const ctx = recentThread
       .map((m) => {
-        const speaker = m.role === 'assistant' ? sourceAgent : 'User'
-        return `${speaker}: ${m.content.slice(0, 800)}`
+        const label = m.role === 'assistant' ? sourceAgent : 'User'
+        return `${label}: ${m.content.slice(0, 800)}`
       })
-      .join('\n\n')
-    user = `Here is the recent conversation on ${sourceAgent}:\n\n${ctx}\n\n---\n\n${userRequest}`
+      .join('\n')
+    system += `\n\nConversation on ${sourceAgent} so far:\n${ctx}`
   }
 
-  return { system, user }
+  return { system, user: userRequest }
 }
 
 async function callGemini(system: string, user: string): Promise<string> {
@@ -80,8 +78,8 @@ relay.post('/', async (c) => {
   try {
     const { userId, userEmail, sourceAgent, targetAgent, message, thread } = await c.req.json()
 
-    if (!userId || !targetAgent || !message) {
-      return c.json({ error: 'Missing required fields: userId, targetAgent, message' }, 400)
+    if (!userId || !targetAgent) {
+      return c.json({ error: 'Missing required fields: userId, targetAgent' }, 400)
     }
 
     const src = sourceAgent || 'ChatGPT'
@@ -116,20 +114,15 @@ relay.post('/', async (c) => {
       console.log(`✓ Groq responded for @${targetAgent}`)
     }
 
-    try {
-      await storeInteraction({ userId, sourceAgent: src, targetAgent, question: message, response })
-      console.log('✓ Stored in Mem0')
-    } catch (e) {
-      console.error('✗ Mem0 store failed:', e)
-    }
+    // Fire-and-forget — do not block the response on storage or email
+    storeInteraction({ userId, sourceAgent: src, targetAgent, question: message, response })
+      .then(() => console.log('✓ Stored in Mem0'))
+      .catch((e) => console.error('✗ Mem0 store failed:', e))
 
     if (userEmail) {
-      try {
-        await sendReceipt({ to: userEmail, sourceAgent: src, targetAgent, question: message, response })
-        console.log('✓ Email sent to', userEmail)
-      } catch (e) {
-        console.error('✗ Email failed:', e)
-      }
+      sendReceipt({ to: userEmail, sourceAgent: src, targetAgent, question: message, response })
+        .then(() => console.log('✓ Email sent to', userEmail))
+        .catch((e) => console.error('✗ Email failed:', e))
     }
 
     return c.json({ response, agent: targetAgent })
