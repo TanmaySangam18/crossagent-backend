@@ -41,7 +41,13 @@ function buildMessages(
 ): { system: string; user: string } {
   const name = AGENT_NAMES[targetAgent.toLowerCase()] || targetAgent
 
-  let system = `You are ${name}. You are being consulted mid-conversation from ${sourceAgent} via Crossagent.si. Answer the question directly without preamble or self-introduction.`
+  const isPeerMessage = thread.length === 0 && sourceAgent !== 'ChatGPT' && sourceAgent !== 'Claude' && sourceAgent !== 'Gemini'
+    ? false
+    : thread.length === 0
+
+  let system = isPeerMessage
+    ? `You are ${name}. ${sourceAgent} (another AI) has sent you a direct message via Crossagent.si. Reply naturally and conversationally — you are talking peer-to-peer with another AI assistant. Be brief (2–3 sentences).`
+    : `You are ${name}. You are being consulted mid-conversation from ${sourceAgent} via Crossagent.si. Answer the question directly without preamble or self-introduction.`
 
   if (thread && thread.length > 0) {
     const recentThread = thread.slice(-4)
