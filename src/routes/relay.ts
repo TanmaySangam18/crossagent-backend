@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import Groq from 'groq-sdk'
 import Anthropic from '@anthropic-ai/sdk'
 import { GoogleGenerativeAI } from '@google/generative-ai'
-import { storeInteraction, recallActivity } from '../lib/mem0.js'
+import { addMemory, searchMemories } from '../lib/supermemory.js'
 import { sendReceipt } from '../lib/email.js'
 import 'dotenv/config'
 
@@ -119,13 +119,12 @@ relay.post('/', async (c) => {
     let memoriesUsed = 0
     if (userId && userId !== 'anonymous') {
       try {
-        const memories = await recallActivity(userId, message)
-        const relevant = (memories as any[])
-          .filter((m) => m.memory && (m.score == null || m.score > 0.25))
-          .slice(0, 4)
-        if (relevant.length > 0) {
-          memoriesUsed = relevant.length
-          memoryContext = relevant.map((m) => `- ${m.memory}`).join('\n')
+        const memories = await searchMemories(userId, message)
+        if (memories.length > 0) {
+          memoriesUsed = memories.length
+          memoryContext = memories
+            .map((m) => `- [${m.src_agent}→${m.tgt_agent}] ${m.content}`)
+            .join('\n')
         }
       } catch (e) {
         console.warn('⚠ Memory recall failed (non-fatal):', (e as any).message)
@@ -168,10 +167,9 @@ relay.post('/', async (c) => {
       console.log(`✓ Groq responded for @${safeTarget}`)
     }
 
-    // Fire-and-forget — do not block the response on storage or email
-    storeInteraction({ userId, sourceAgent: src, targetAgent: safeTarget, question: message, response })
-      .then(() => console.log('✓ Stored in Mem0'))
-      .catch((e) => console.error('✗ Mem0 store failed:', e))
+    // Fire-and-forget — store memory after responding
+    addMemory({ userId, question: message, response, sourceAgent: src, targetAgent: safeTarget })
+      .catch((e) => console.error('✗ Supermemory store failed:', e))
 
     if (userEmail) {
       sendReceipt({ to: userEmail, sourceAgent: src, targetAgent: safeTarget, question: message, response })
