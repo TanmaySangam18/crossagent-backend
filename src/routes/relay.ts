@@ -12,50 +12,63 @@ const anthropic = process.env.ANTHROPIC_API_KEY
   ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
   : null
 
-function buildSystemPrompt(targetAgent: string, sourceAgent: string, thread: { role: string; content: string }[]): string {
-  const agentNames: Record<string, string> = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT' }
-  const name = agentNames[targetAgent.toLowerCase()] || targetAgent
-
-  let prompt = `You are ${name}, being called into a live conversation on ${sourceAgent} via Crossagent.si — a protocol that lets AI agents collaborate in the same thread.`
-
-  if (thread.length > 0) {
-    prompt += `\n\nYou have been shown the FULL conversation that just happened on ${sourceAgent}. You can see exactly what was said:\n\n`
-    prompt += thread
-      .map((m) => `${m.role === 'assistant' ? sourceAgent : 'User'}: ${m.content}`)
-      .join('\n')
-    prompt += `\n\nYou can reference anything from this conversation. Respond naturally as ${name}, as if you just joined the thread and read everything above.`
-  } else {
-    prompt += ` Respond naturally as ${name}.`
-  }
-
-  return prompt
+const AGENT_NAMES: Record<string, string> = {
+  claude: 'Claude',
+  gemini: 'Gemini',
+  chatgpt: 'ChatGPT',
+  groq: 'Groq',
 }
 
-async function callGemini(systemPrompt: string, message: string): Promise<string> {
+function buildMessages(
+  targetAgent: string,
+  sourceAgent: string,
+  userRequest: string,
+  thread: { role: string; content: string }[]
+): { system: string; user: string } {
+  const name = AGENT_NAMES[targetAgent.toLowerCase()] || targetAgent
+
+  const system = `You are ${name}. You are being called into a live conversation happening on ${sourceAgent} via Crossagent.si, a protocol that lets multiple AI agents collaborate in the same thread. Be direct and natural. Do not introduce yourself or explain what you are doing — just respond to the task.`
+
+  let user = userRequest
+
+  if (thread && thread.length > 0) {
+    const ctx = thread
+      .map((m) => {
+        const speaker = m.role === 'assistant' ? sourceAgent : 'User'
+        return `${speaker}: ${m.content}`
+      })
+      .join('\n\n')
+    user = `Here is the conversation so far on ${sourceAgent}:\n\n${ctx}\n\n---\n\n${userRequest}`
+  }
+
+  return { system, user }
+}
+
+async function callGemini(system: string, user: string): Promise<string> {
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
-  const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash', systemInstruction: systemPrompt })
+  const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash', systemInstruction: system })
   const chat = model.startChat({ history: [] })
-  const result = await chat.sendMessage(message)
+  const result = await chat.sendMessage(user)
   return result.response.text()
 }
 
-async function callClaude(systemPrompt: string, message: string): Promise<string> {
+async function callClaude(system: string, user: string): Promise<string> {
   if (!anthropic) throw new Error('ANTHROPIC_API_KEY not configured')
   const msg = await anthropic.messages.create({
     model: 'claude-opus-4-5',
     max_tokens: 2048,
-    system: systemPrompt,
-    messages: [{ role: 'user', content: message }],
+    system,
+    messages: [{ role: 'user', content: user }],
   })
   return (msg.content[0] as Anthropic.TextBlock).text || ''
 }
 
-async function callGroq(systemPrompt: string, message: string): Promise<string> {
+async function callGroq(system: string, user: string, model = 'llama-3.3-70b-versatile'): Promise<string> {
   const result = await groq.chat.completions.create({
-    model: 'qwen/qwen3.8-27b',
+    model,
     messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: message },
+      { role: 'system', content: system },
+      { role: 'user', content: user },
     ],
   })
   return result.choices[0]?.message?.content || ''
@@ -69,36 +82,40 @@ relay.post('/', async (c) => {
       return c.json({ error: 'Missing required fields: userId, targetAgent, message' }, 400)
     }
 
-    const systemPrompt = buildSystemPrompt(targetAgent, sourceAgent || 'ChatGPT', thread || [])
+    const src = sourceAgent || 'ChatGPT'
+    const { system, user } = buildMessages(targetAgent, src, message, thread || [])
+    const target = targetAgent.toLowerCase()
 
     let response: string
-    const target = targetAgent.toLowerCase()
 
     if (target === 'gemini' && process.env.GEMINI_API_KEY) {
       try {
-        response = await callGemini(systemPrompt, message)
+        response = await callGemini(system, user)
         console.log('✓ Real Gemini responded')
-      } catch (geminiErr: any) {
-        console.warn('⚠ Gemini failed, falling back to Groq:', geminiErr.message)
-        response = await callGroq(systemPrompt, message)
+      } catch (err: any) {
+        console.warn('⚠ Gemini failed, falling back to Groq:', err.message)
+        response = await callGroq(system, user)
         console.log('✓ Groq fallback responded for @gemini')
       }
     } else if (target === 'claude' && anthropic) {
       try {
-        response = await callClaude(systemPrompt, message)
+        response = await callClaude(system, user)
         console.log('✓ Real Claude API responded')
-      } catch (claudeErr: any) {
-        console.warn('⚠ Claude API failed, falling back to Groq:', claudeErr.message)
-        response = await callGroq(systemPrompt, message)
+      } catch (err: any) {
+        console.warn('⚠ Claude API failed, falling back to Groq:', err.message)
+        response = await callGroq(system, user)
         console.log('✓ Groq fallback responded for @claude')
       }
+    } else if (target === 'groq') {
+      response = await callGroq(system, user)
+      console.log('✓ Groq responded for @groq')
     } else {
-      response = await callGroq(systemPrompt, message)
+      response = await callGroq(system, user)
       console.log(`✓ Groq responded for @${targetAgent}`)
     }
 
     try {
-      await storeInteraction({ userId, sourceAgent, targetAgent, question: message, response })
+      await storeInteraction({ userId, sourceAgent: src, targetAgent, question: message, response })
       console.log('✓ Stored in Mem0')
     } catch (e) {
       console.error('✗ Mem0 store failed:', e)
@@ -106,7 +123,7 @@ relay.post('/', async (c) => {
 
     if (userEmail) {
       try {
-        await sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response })
+        await sendReceipt({ to: userEmail, sourceAgent: src, targetAgent, question: message, response })
         console.log('✓ Email sent to', userEmail)
       } catch (e) {
         console.error('✗ Email failed:', e)
