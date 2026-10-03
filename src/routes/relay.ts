@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import Groq from 'groq-sdk'
+import Anthropic from '@anthropic-ai/sdk'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import { storeInteraction } from '../lib/mem0.js'
 import { sendReceipt } from '../lib/email.js'
@@ -7,6 +8,9 @@ import 'dotenv/config'
 
 const relay = new Hono()
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! })
+const anthropic = process.env.ANTHROPIC_API_KEY
+  ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
+  : null
 
 function buildSystemPrompt(targetAgent: string, sourceAgent: string, thread: { role: string; content: string }[]): string {
   const agentNames: Record<string, string> = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT' }
@@ -35,6 +39,17 @@ async function callGemini(systemPrompt: string, message: string): Promise<string
   return result.response.text()
 }
 
+async function callClaude(systemPrompt: string, message: string): Promise<string> {
+  if (!anthropic) throw new Error('ANTHROPIC_API_KEY not configured')
+  const msg = await anthropic.messages.create({
+    model: 'claude-opus-4-5',
+    max_tokens: 2048,
+    system: systemPrompt,
+    messages: [{ role: 'user', content: message }],
+  })
+  return (msg.content[0] as Anthropic.TextBlock).text || ''
+}
+
 async function callGroq(systemPrompt: string, message: string): Promise<string> {
   const result = await groq.chat.completions.create({
     model: 'qwen/qwen3.8-27b',
@@ -57,7 +72,9 @@ relay.post('/', async (c) => {
     const systemPrompt = buildSystemPrompt(targetAgent, sourceAgent || 'ChatGPT', thread || [])
 
     let response: string
-    if (targetAgent.toLowerCase() === 'gemini' && process.env.GEMINI_API_KEY) {
+    const target = targetAgent.toLowerCase()
+
+    if (target === 'gemini' && process.env.GEMINI_API_KEY) {
       try {
         response = await callGemini(systemPrompt, message)
         console.log('✓ Real Gemini responded')
@@ -65,6 +82,15 @@ relay.post('/', async (c) => {
         console.warn('⚠ Gemini failed, falling back to Groq:', geminiErr.message)
         response = await callGroq(systemPrompt, message)
         console.log('✓ Groq fallback responded for @gemini')
+      }
+    } else if (target === 'claude' && anthropic) {
+      try {
+        response = await callClaude(systemPrompt, message)
+        console.log('✓ Real Claude API responded')
+      } catch (claudeErr: any) {
+        console.warn('⚠ Claude API failed, falling back to Groq:', claudeErr.message)
+        response = await callGroq(systemPrompt, message)
+        console.log('✓ Groq fallback responded for @claude')
       }
     } else {
       response = await callGroq(systemPrompt, message)
