@@ -44,11 +44,11 @@ function buildMessages(
   let system = `You are ${name}. You are being consulted mid-conversation from ${sourceAgent} via Crossagent.si. Answer the question directly without preamble or self-introduction.`
 
   if (thread && thread.length > 0) {
-    const recentThread = thread.slice(-6)
+    const recentThread = thread.slice(-4)
     const ctx = recentThread
       .map((m) => {
         const label = m.role === 'assistant' ? sourceAgent : 'User'
-        return `${label}: ${m.content.slice(0, 800)}`
+        return `${label}: ${m.content.slice(0, 400)}`
       })
       .join('\n')
     system += `\n\nConversation on ${sourceAgent} so far:\n${ctx}`
@@ -76,10 +76,10 @@ async function callClaude(system: string, user: string): Promise<string> {
   return (msg.content[0] as Anthropic.TextBlock).text || ''
 }
 
-async function callGroq(system: string, user: string, model = 'llama-3.1-8b-instant'): Promise<string> {
+async function callGroq(system: string, user: string, model = 'llama3-8b-8192'): Promise<string> {
   const result = await groq.chat.completions.create({
     model,
-    max_tokens: 1024,
+    max_tokens: 512,
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
