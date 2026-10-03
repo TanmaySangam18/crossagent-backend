@@ -12,6 +12,20 @@ const anthropic = process.env.ANTHROPIC_API_KEY
   ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
   : null
 
+// In-memory rate limiter: 10 requests per minute per userId+IP key
+const rlMap = new Map<string, { count: number; resetAt: number }>()
+function checkRateLimit(key: string, limit = 10, windowMs = 60_000): boolean {
+  const now = Date.now()
+  const entry = rlMap.get(key)
+  if (!entry || now >= entry.resetAt) {
+    rlMap.set(key, { count: 1, resetAt: now + windowMs })
+    return true
+  }
+  if (entry.count >= limit) return false
+  entry.count++
+  return true
+}
+
 const AGENT_NAMES: Record<string, string> = {
   claude: 'Claude',
   gemini: 'Gemini',
@@ -82,9 +96,18 @@ relay.post('/', async (c) => {
       return c.json({ error: 'Missing required fields: userId, targetAgent' }, 400)
     }
 
-    const src = sourceAgent || 'ChatGPT'
-    const { system, user } = buildMessages(targetAgent, src, message, thread || [])
-    const target = targetAgent.toLowerCase()
+    const ip = c.req.header('x-forwarded-for') || 'unknown'
+    if (!checkRateLimit(`${userId}:${ip}`)) {
+      return c.json({ error: 'Rate limit exceeded. Try again in a minute.' }, 429)
+    }
+
+    // Strip non-alphanumeric characters to prevent prompt injection
+    const safeTarget = (targetAgent as string).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)
+    const safeSrc = (sourceAgent as string || 'ChatGPT').replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 64)
+
+    const src = safeSrc
+    const { system, user } = buildMessages(safeTarget, src, message, thread || [])
+    const target = safeTarget.toLowerCase()
 
     let response: string
 
@@ -111,21 +134,21 @@ relay.post('/', async (c) => {
       console.log('✓ Groq responded for @groq')
     } else {
       response = await callGroq(system, user)
-      console.log(`✓ Groq responded for @${targetAgent}`)
+      console.log(`✓ Groq responded for @${safeTarget}`)
     }
 
     // Fire-and-forget — do not block the response on storage or email
-    storeInteraction({ userId, sourceAgent: src, targetAgent, question: message, response })
+    storeInteraction({ userId, sourceAgent: src, targetAgent: safeTarget, question: message, response })
       .then(() => console.log('✓ Stored in Mem0'))
       .catch((e) => console.error('✗ Mem0 store failed:', e))
 
     if (userEmail) {
-      sendReceipt({ to: userEmail, sourceAgent: src, targetAgent, question: message, response })
+      sendReceipt({ to: userEmail, sourceAgent: src, targetAgent: safeTarget, question: message, response })
         .then(() => console.log('✓ Email sent to', userEmail))
         .catch((e) => console.error('✗ Email failed:', e))
     }
 
-    return c.json({ response, agent: targetAgent })
+    return c.json({ response, agent: safeTarget })
 
   } catch (e: any) {
     console.error('✗ Relay error:', e)
