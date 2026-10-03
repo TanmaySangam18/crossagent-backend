@@ -12,7 +12,7 @@ memory.get('/usage', async (c) => {
   if (!userId) return c.json({ error: 'userId required' }, 400)
   try {
     const count = await countMonthlyInteractions(userId)
-    const FREE_LIMIT = 25
+    const FREE_LIMIT = 200
     return c.json({ count, limit: FREE_LIMIT, allowed: count < FREE_LIMIT })
   } catch (e: any) {
     // On error, allow the interaction so we never silently block users
@@ -56,7 +56,7 @@ memory.post('/ask', async (c) => {
   const memoryContext = memories.map((m: any) => `- ${m.memory}`).join('\n')
 
   const result = await groq.chat.completions.create({
-    model: 'qwen/qwen3.8-27b',
+    model: 'llama3-8b-8192',
     messages: [
       {
         role: 'system',
