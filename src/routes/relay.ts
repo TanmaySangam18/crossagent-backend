@@ -32,13 +32,14 @@ function buildMessages(
   let user = userRequest
 
   if (thread && thread.length > 0) {
-    const ctx = thread
+    const recentThread = thread.slice(-6) // last 6 messages to keep context tight
+    const ctx = recentThread
       .map((m) => {
         const speaker = m.role === 'assistant' ? sourceAgent : 'User'
-        return `${speaker}: ${m.content}`
+        return `${speaker}: ${m.content.slice(0, 800)}`
       })
       .join('\n\n')
-    user = `Here is the conversation so far on ${sourceAgent}:\n\n${ctx}\n\n---\n\n${userRequest}`
+    user = `Here is the recent conversation on ${sourceAgent}:\n\n${ctx}\n\n---\n\n${userRequest}`
   }
 
   return { system, user }
@@ -63,9 +64,10 @@ async function callClaude(system: string, user: string): Promise<string> {
   return (msg.content[0] as Anthropic.TextBlock).text || ''
 }
 
-async function callGroq(system: string, user: string, model = 'llama-3.3-70b-versatile'): Promise<string> {
+async function callGroq(system: string, user: string, model = 'llama-3.1-8b-instant'): Promise<string> {
   const result = await groq.chat.completions.create({
     model,
+    max_tokens: 1024,
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
