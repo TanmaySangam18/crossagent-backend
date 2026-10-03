@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import Groq from 'groq-sdk'
 import Anthropic from '@anthropic-ai/sdk'
 import { GoogleGenerativeAI } from '@google/generative-ai'
-import { storeInteraction } from '../lib/mem0.js'
+import { storeInteraction, recallActivity } from '../lib/mem0.js'
 import { sendReceipt } from '../lib/email.js'
 import 'dotenv/config'
 
@@ -112,8 +112,30 @@ relay.post('/', async (c) => {
     const safeSrc = (sourceAgent as string || 'ChatGPT').replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 64)
 
     const src = safeSrc
-    const { system, user } = buildMessages(safeTarget, src, message, thread || [])
     const target = safeTarget.toLowerCase()
+
+    // Recall relevant memories from past cross-agent conversations
+    let memoryContext = ''
+    let memoriesUsed = 0
+    if (userId && userId !== 'anonymous') {
+      try {
+        const memories = await recallActivity(userId, message)
+        const relevant = (memories as any[])
+          .filter((m) => m.memory && (m.score == null || m.score > 0.25))
+          .slice(0, 4)
+        if (relevant.length > 0) {
+          memoriesUsed = relevant.length
+          memoryContext = relevant.map((m) => `- ${m.memory}`).join('\n')
+        }
+      } catch (e) {
+        console.warn('⚠ Memory recall failed (non-fatal):', (e as any).message)
+      }
+    }
+
+    const { system: baseSystem, user } = buildMessages(safeTarget, src, message, thread || [])
+    const system = memoryContext
+      ? `${baseSystem}\n\nRelevant memories from this user's past cross-agent conversations:\n${memoryContext}\n\nReference these naturally if relevant to the question; ignore them if not.`
+      : baseSystem
 
     let response: string
     let usedFallback = false
@@ -157,7 +179,7 @@ relay.post('/', async (c) => {
         .catch((e) => console.error('✗ Email failed:', e))
     }
 
-    return c.json({ response, agent: safeTarget, usedFallback })
+    return c.json({ response, agent: safeTarget, usedFallback, memoriesUsed })
 
   } catch (e: any) {
     console.error('✗ Relay error:', e)
