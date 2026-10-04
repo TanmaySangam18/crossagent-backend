@@ -56,6 +56,24 @@ app.get('/admin/setup', async (c) => {
   }
 })
 
+// Debug: synchronous addMemory test — remove after confirming e2e works
+app.post('/admin/test-memory', async (c) => {
+  try {
+    const { addMemory, listAllMemories } = await import('./lib/engram.js')
+    await addMemory({
+      userId: 'debug_test',
+      question: 'I work as a software engineer in Boston and prefer dark mode',
+      response: 'Dark mode is great for long coding sessions. Boston has a vibrant tech community.',
+      sourceAgent: 'ChatGPT',
+      targetAgent: 'gemini',
+    })
+    const memories = await listAllMemories('debug_test')
+    return c.json({ ok: true, count: memories.length, memories })
+  } catch (e: any) {
+    return c.json({ ok: false, error: e.message, stack: e.stack }, 500)
+  }
+})
+
 app.route('/relay', relay)
 app.route('/memory', memory)
 app.route('/stripe', stripeRoute)

@@ -62,11 +62,24 @@ async function ensureSchema() {
 }
 
 // ─── Embedding ────────────────────────────────────────────────────────────────
+// Call the stable v1 endpoint directly — text-embedding-004 isn't on v1beta
+// which is what @google/generative-ai SDK 0.24.x defaults to.
 
 async function embed(text: string): Promise<number[]> {
-  const model = genAI.getGenerativeModel({ model: 'text-embedding-004' })
-  const r = await model.embedContent(text)
-  return r.embedding.values
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1/models/text-embedding-004:embedContent?key=${process.env.GEMINI_API_KEY}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'models/text-embedding-004',
+        content: { parts: [{ text }] },
+      }),
+    }
+  )
+  const data = await res.json() as { embedding?: { values: number[] }; error?: { message: string } }
+  if (data.error) throw new Error(`Embed error: ${data.error.message}`)
+  return data.embedding?.values ?? []
 }
 
 // ─── Fact extraction ──────────────────────────────────────────────────────────
