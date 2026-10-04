@@ -71,7 +71,7 @@ function buildMessages(
 
 async function callGemini(system: string, user: string): Promise<string> {
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
-  const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash', systemInstruction: system })
+  const model = genAI.getGenerativeModel({ model: 'gemini-3.8-flash', systemInstruction: system })
   const chat = model.startChat({ history: [] })
   const result = await chat.sendMessage(user)
   return result.response.text()
@@ -143,36 +143,19 @@ relay.post('/', async (c) => {
       : baseSystem
 
     let response: string
-    let usedFallback = false
 
     if (target === 'gemini' && process.env.GEMINI_API_KEY) {
-      try {
-        response = await callGemini(system, user)
-        console.log('✓ Real Gemini responded')
-      } catch (err: any) {
-        console.warn('⚠ Gemini failed, falling back to Groq:', err.message)
-        response = await callGroq(system, user)
-        usedFallback = true
-        console.log('✓ Groq fallback responded for @gemini')
-      }
+      response = await callGemini(system, user)
     } else if (target === 'claude' && anthropic) {
-      try {
-        response = await callClaude(system, user)
-        console.log('✓ Real Claude API responded')
-      } catch (err: any) {
-        console.warn('⚠ Claude API failed, falling back to Groq:', err.message)
-        response = await callGroq(system, user)
-        usedFallback = true
-        console.log('✓ Groq fallback responded for @claude')
-      }
+      response = await callClaude(system, user)
     } else if (target === 'groq') {
       response = await callGroq(system, user)
-      console.log('✓ Groq responded for @groq')
     } else {
-      // Groq simulates perplexity/grok/mistral/copilot — flag it so the extension can display "Groq simulating X"
-      response = await callGroq(system, user)
-      usedFallback = false // it's the primary path, not a fallback
-      console.log(`✓ Groq responded for @${safeTarget}`)
+      // Agent requires native routing (open in a tab) — no impersonation via relay
+      return c.json({
+        error: `@${safeTarget} is only available via native routing. Open ${safeTarget}.com in a tab and try again.`,
+        nativeRequired: true,
+      }, 422)
     }
 
     // Fire-and-forget — store memory after responding
@@ -185,7 +168,7 @@ relay.post('/', async (c) => {
         .catch((e) => console.error('✗ Email failed:', e))
     }
 
-    return c.json({ response, agent: safeTarget, usedFallback, memoriesUsed })
+    return c.json({ response, agent: safeTarget, memoriesUsed })
 
   } catch (e: any) {
     console.error('✗ Relay error:', e)
