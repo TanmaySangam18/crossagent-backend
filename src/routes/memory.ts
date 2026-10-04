@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { countMonthlyMemories, listAllMemories, deleteMemory, searchMemories, askMemory, getProfile } from '../lib/engram.js'
+import { countMonthlyMemories, listAllMemories, deleteMemory, searchMemories, askMemory, getProfile, addMemory } from '../lib/engram.js'
 import { sendReceipt } from '../lib/email.js'
 
 const memory = new Hono()
@@ -70,11 +70,16 @@ memory.post('/ask', async (c) => {
   }
 })
 
-// POST /memory/store — called by extension after each relay response
+// POST /memory/store — called by extension after every native response
 memory.post('/store', async (c) => {
   try {
     const { userId, userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
     if (!userId) return c.json({ error: 'userId required' }, 400)
+
+    // Store in Engram (fire-and-forget — don't block the response)
+    addMemory({ userId, question: message, response, sourceAgent, targetAgent })
+      .catch((e) => console.error('✗ Engram store failed:', e))
+
     if (userEmail) {
       sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})
     }
