@@ -31,11 +31,10 @@ let schemaReady = false
 async function ensureSchema() {
   if (schemaReady || !process.env.DATABASE_URL) return
   const db = pool()
-  await db.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`)
   await db.query(`CREATE EXTENSION IF NOT EXISTS vector`)
   await db.query(`
     CREATE TABLE IF NOT EXISTS engram_memories (
-      id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id     TEXT NOT NULL,
       content     TEXT NOT NULL,
       embedding   vector(768),
