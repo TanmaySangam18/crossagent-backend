@@ -109,11 +109,13 @@ Output ONLY this JSON (no prose): [{"content":"...","type":"fact|preference|epis
   try {
     const r = await model.generateContent(prompt)
     const text = r.response.text().trim()
+    console.log(`[Engram] extractFacts raw response: ${text.slice(0, 200)}`)
     const match = text.match(/\[[\s\S]*?\]/)
-    if (!match) return []
+    if (!match) { console.log('[Engram] extractFacts: no JSON array found'); return [] }
     const parsed = JSON.parse(match[0]) as Fact[]
     return parsed.filter(f => f.content && ['fact', 'preference', 'episode'].includes(f.type))
-  } catch {
+  } catch (e: any) {
+    console.error('[Engram] extractFacts error:', e.message)
     return []
   }
 }
