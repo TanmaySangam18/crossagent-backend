@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import Groq from 'groq-sdk'
 import Anthropic from '@anthropic-ai/sdk'
 import { GoogleGenerativeAI } from '@google/generative-ai'
-import { addMemory, searchMemories } from '../lib/supermemory.js'
+import { addMemory, searchMemories } from '../lib/engram.js'
 import { sendReceipt } from '../lib/email.js'
 import 'dotenv/config'
 
@@ -169,7 +169,9 @@ relay.post('/', async (c) => {
       response = await callGroq(system, user)
       console.log('✓ Groq responded for @groq')
     } else {
+      // Groq simulates perplexity/grok/mistral/copilot — flag it so the extension can display "Groq simulating X"
       response = await callGroq(system, user)
+      usedFallback = false // it's the primary path, not a fallback
       console.log(`✓ Groq responded for @${safeTarget}`)
     }
 

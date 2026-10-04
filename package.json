@@ -16,8 +16,7 @@
     "hono": "^4.6.0",
     "pg": "^8.11.3",
     "resend": "^4.0.0",
-    "stripe": "^23.0.0",
-    "supermemory": "^4.25.4"
+    "stripe": "^23.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

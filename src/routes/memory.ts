@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { countMonthlyMemories, listAllMemories, deleteMemory, searchMemories, askMemory } from '../lib/supermemory.js'
+import { countMonthlyMemories, listAllMemories, deleteMemory, searchMemories, askMemory, getProfile } from '../lib/engram.js'
 import { sendReceipt } from '../lib/email.js'
 
 const memory = new Hono()
@@ -7,12 +7,8 @@ const memory = new Hono()
 memory.get('/usage', async (c) => {
   const userId = c.req.query('userId')
   if (!userId) return c.json({ error: 'userId required' }, 400)
-  try {
-    const count = await countMonthlyMemories(userId)
-    return c.json({ count, limit: 200, allowed: true })
-  } catch {
-    return c.json({ count: 0, limit: 200, allowed: true })
-  }
+  const count = await countMonthlyMemories(userId)
+  return c.json({ count, limit: 200, allowed: count < 200 })
 })
 
 memory.get('/list', async (c) => {
@@ -38,7 +34,18 @@ memory.get('/search', async (c) => {
   }
 })
 
-// DELETE /memory/delete/:id?userId=  (id is a supermemory string ID)
+memory.get('/profile', async (c) => {
+  const userId = c.req.query('userId')
+  if (!userId) return c.json({ error: 'userId required' }, 400)
+  try {
+    const profile = await getProfile(userId)
+    return c.json({ profile })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// DELETE /memory/delete/:id?userId=  (id is a UUID string)
 memory.delete('/delete/:id', async (c) => {
   const userId = c.req.query('userId')
   const id = c.req.param('id')
@@ -51,7 +58,7 @@ memory.delete('/delete/:id', async (c) => {
   }
 })
 
-// POST /memory/ask  — natural language query over user's memory
+// POST /memory/ask — natural language query over user's memories
 memory.post('/ask', async (c) => {
   try {
     const { userId, question } = await c.req.json()
@@ -63,7 +70,7 @@ memory.post('/ask', async (c) => {
   }
 })
 
-// POST /memory/store  — called by extension after each relay response
+// POST /memory/store — called by extension after each relay response
 memory.post('/store', async (c) => {
   try {
     const { userId, userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
