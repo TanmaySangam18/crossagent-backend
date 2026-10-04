@@ -90,7 +90,7 @@ interface Fact {
 }
 
 async function extractFacts(question: string, response: string, targetAgent: string): Promise<Fact[]> {
-  const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' })
+  const model = genAI.getGenerativeModel({ model: 'gemini-3.8-flash' })
   const prompt = `You are Engram, a memory extraction engine. Extract 1–4 atomic, specific facts about the USER from this AI conversation. Return only valid JSON.
 
 User asked ${targetAgent}: "${question.slice(0, 400)}"
@@ -275,7 +275,7 @@ export async function askMemory(userId: string, question: string): Promise<strin
       })
       .join('\n')
 
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' })
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.8-flash' })
     const prompt = `You are Engram, a personal memory assistant. Answer the user's question using only these stored memories. Be concise, direct, and conversational. If the memories don't fully answer the question, say so.
 
 Stored memories:
