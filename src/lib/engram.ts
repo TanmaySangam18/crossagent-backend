@@ -37,7 +37,7 @@ async function ensureSchema() {
       id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id     TEXT NOT NULL,
       content     TEXT NOT NULL,
-      embedding   vector(768),
+      embedding   vector(3072),
       mem_type    TEXT NOT NULL DEFAULT 'fact',
       src_agent   TEXT DEFAULT '',
       tgt_agent   TEXT DEFAULT '',
@@ -67,12 +67,12 @@ async function ensureSchema() {
 
 async function embed(text: string): Promise<number[]> {
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1/models/text-embedding-004:embedContent?key=${process.env.GEMINI_API_KEY}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${process.env.GEMINI_API_KEY}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'models/text-embedding-004',
+        model: 'models/gemini-embedding-001',
         content: { parts: [{ text }] },
       }),
     }

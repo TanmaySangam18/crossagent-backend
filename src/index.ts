@@ -21,12 +21,14 @@ app.get('/admin/setup', async (c) => {
     const db = new Pool({ connectionString: process.env.DATABASE_URL })
 
     await db.query(`CREATE EXTENSION IF NOT EXISTS vector`)
+    // Drop and recreate if vector dimension changed (table is always empty at setup time)
+    await db.query(`DROP TABLE IF EXISTS engram_memories CASCADE`)
     await db.query(`
       CREATE TABLE IF NOT EXISTS engram_memories (
         id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id     TEXT NOT NULL,
         content     TEXT NOT NULL,
-        embedding   vector(768),
+        embedding   vector(3072),
         mem_type    TEXT NOT NULL DEFAULT 'fact',
         src_agent   TEXT DEFAULT '',
         tgt_agent   TEXT DEFAULT '',
