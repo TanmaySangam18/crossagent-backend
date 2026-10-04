@@ -152,11 +152,13 @@ export async function addMemory({
   sourceAgent: string
   targetAgent: string
 }) {
+  console.log(`[Engram] addMemory called for ${userId}, DB:${!!process.env.DATABASE_URL}, GEMINI:${!!process.env.GEMINI_API_KEY}`)
   if (!process.env.DATABASE_URL || !process.env.GEMINI_API_KEY) return
   try {
     await ensureSchema()
     const db = pool()
     const facts = await extractFacts(question, response, targetAgent)
+    console.log(`[Engram] extracted ${facts.length} facts for ${userId}`)
     if (!facts.length) return
 
     let stored = 0
