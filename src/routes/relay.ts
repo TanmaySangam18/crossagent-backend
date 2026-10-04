@@ -86,7 +86,7 @@ async function callClaude(system: string, user: string): Promise<string> {
   return (msg.content[0] as Anthropic.TextBlock).text || ''
 }
 
-async function callGroq(system: string, user: string, model = 'llama3-8b-8192'): Promise<string> {
+async function callGroq(system: string, user: string, model = 'llama-3.1-8b-instant'): Promise<string> {
   const result = await groq.chat.completions.create({
     model,
     max_tokens: 512,
