@@ -109,13 +109,11 @@ Output ONLY this JSON (no prose): [{"content":"...","type":"fact|preference|epis
   try {
     const r = await model.generateContent(prompt)
     const text = r.response.text().trim()
-    console.log(`[Engram] extractFacts raw response: ${text.slice(0, 200)}`)
     const match = text.match(/\[[\s\S]*?\]/)
-    if (!match) { console.log('[Engram] extractFacts: no JSON array found'); return [] }
+    if (!match) return []
     const parsed = JSON.parse(match[0]) as Fact[]
     return parsed.filter(f => f.content && ['fact', 'preference', 'episode'].includes(f.type))
-  } catch (e: any) {
-    console.error('[Engram] extractFacts error:', e.message)
+  } catch {
     return []
   }
 }
@@ -154,13 +152,11 @@ export async function addMemory({
   sourceAgent: string
   targetAgent: string
 }) {
-  console.log(`[Engram] addMemory called for ${userId}, DB:${!!process.env.DATABASE_URL}, GEMINI:${!!process.env.GEMINI_API_KEY}`)
   if (!process.env.DATABASE_URL || !process.env.GEMINI_API_KEY) return
   try {
     await ensureSchema()
     const db = pool()
     const facts = await extractFacts(question, response, targetAgent)
-    console.log(`[Engram] extracted ${facts.length} facts for ${userId}`)
     if (!facts.length) return
 
     let stored = 0
