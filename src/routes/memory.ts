@@ -76,17 +76,23 @@ memory.post('/store', async (c) => {
     const { userId, userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
     if (!userId) return c.json({ error: 'userId required' }, 400)
 
-    // Store in Engram synchronously so errors surface during debugging
+    // Store in Engram synchronously — return debug info
+    let debug: any = {}
     try {
       await addMemory({ userId, question: message, response, sourceAgent, targetAgent })
+      debug.engram = 'ok'
     } catch (storeErr: any) {
       console.error('✗ Engram store failed:', storeErr.message)
+      debug.engram = `error: ${storeErr.message}`
     }
+
+    const { listAllMemories } = await import('../lib/engram.js')
+    debug.memories = (await listAllMemories(userId)).length
 
     if (userEmail) {
       sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})
     }
-    return c.json({ ok: true })
+    return c.json({ ok: true, debug })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
   }
