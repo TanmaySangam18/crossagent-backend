@@ -160,7 +160,7 @@ relay.post('/', async (c) => {
 
     // Fire-and-forget — store memory after responding
     addMemory({ userId, question: message, response, sourceAgent: src, targetAgent: safeTarget })
-      .catch((e) => console.error('✗ Supermemory store failed:', e))
+      .catch((e) => console.error('✗ Engram store failed:', e))
 
     if (userEmail) {
       sendReceipt({ to: userEmail, sourceAgent: src, targetAgent: safeTarget, question: message, response })
