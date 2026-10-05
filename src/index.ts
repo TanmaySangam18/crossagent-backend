@@ -4,6 +4,7 @@ import { cors } from 'hono/cors'
 import { relay } from './routes/relay.js'
 import { memory } from './routes/memory.js'
 import { stripeRoute } from './routes/stripe.js'
+import { track } from './routes/track.js'
 import 'dotenv/config'
 
 const app = new Hono()
@@ -62,6 +63,7 @@ app.get('/admin/setup', async (c) => {
 app.route('/relay', relay)
 app.route('/memory', memory)
 app.route('/stripe', stripeRoute)
+app.route('/track', track)
 
 const port = parseInt(process.env.PORT || '3001')
 serve({ fetch: app.fetch, port }, () => {
