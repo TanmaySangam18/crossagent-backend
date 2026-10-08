@@ -67,7 +67,7 @@ async function callClaude(system: string, message: string): Promise<string> {
 
 async function callGroq(system: string, message: string): Promise<string> {
   const res = await groq.chat.completions.create({
-    model: 'llama3-8b-8192',
+    model: 'llama-3.1-8b-instant',
     max_tokens: 512,
     messages: [
       { role: 'system', content: system },
@@ -88,10 +88,9 @@ async function callGemini(system: string, message: string): Promise<string> {
 async function callModel(model: string, system: string, message: string): Promise<string> {
   if (model === 'gemini')  return callGemini(system, message)
   if (model === 'groq')    return callGroq(system, message)
-  if (model === 'claude')  return callClaude(system, message)
-  // OpenAI-compatible alias
-  if (model.startsWith('gpt')) return callGroq(system, message) // fallback to groq if no OAI key
-  return callClaude(system, message)
+  if (model === 'claude')  return anthropic ? callClaude(system, message) : callGemini(system, message)
+  if (model.startsWith('gpt')) return callGroq(system, message)
+  return anthropic ? callClaude(system, message) : callGemini(system, message)
 }
 
 // ─── API key auth ─────────────────────────────────────────────────────────────
