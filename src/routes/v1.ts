@@ -67,7 +67,7 @@ async function callClaude(system: string, message: string): Promise<string> {
 
 async function callGroq(system: string, message: string): Promise<string> {
   const res = await groq.chat.completions.create({
-    model: 'llama-3.1-8b-instant',
+    model: 'qwen/qwen3.8-27b',
     max_tokens: 512,
     messages: [
       { role: 'system', content: system },
@@ -80,7 +80,7 @@ async function callGroq(system: string, message: string): Promise<string> {
 async function callGemini(system: string, message: string): Promise<string> {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY not set on server')
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
-  const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash', systemInstruction: system })
+  const model = genAI.getGenerativeModel({ model: 'gemini-3.8-flash', systemInstruction: system })
   const result = await model.startChat({}).sendMessage(message)
   return result.response.text()
 }
