@@ -5,6 +5,7 @@ import { relay } from './routes/relay.js'
 import { memory } from './routes/memory.js'
 import { stripeRoute } from './routes/stripe.js'
 import { track } from './routes/track.js'
+import { v1 } from './routes/v1.js'
 import 'dotenv/config'
 
 const app = new Hono()
@@ -60,6 +61,7 @@ app.get('/admin/setup', async (c) => {
 })
 
 
+app.route('/v1', v1)
 app.route('/relay', relay)
 app.route('/memory', memory)
 app.route('/stripe', stripeRoute)
