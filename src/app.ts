@@ -13,6 +13,17 @@ app.use('*', cors({ origin: '*' }))
 
 app.get('/', (c) => c.json({ status: 'Crossagent.si API running', engine: 'Engram' }))
 
+app.get('/admin/engram-test', async (c) => {
+  const { addMemory, searchMemories } = await import('./lib/engram.js')
+  try {
+    await addMemory({ userId: 'debug_user', question: 'test question', response: 'Tanmay is a product manager from Boston who loves TypeScript.', sourceAgent: 'claude', targetAgent: 'chatgpt' })
+    const mems = await searchMemories('debug_user', 'product manager', 3)
+    return c.json({ ok: true, stored: mems.length, memories: mems })
+  } catch (e: any) {
+    return c.json({ ok: false, error: e.message, stack: e.stack }, 500)
+  }
+})
+
 app.get('/admin/setup', async (c) => {
   if (!process.env.DATABASE_URL) return c.json({ error: 'DATABASE_URL not set' }, 500)
   try {
