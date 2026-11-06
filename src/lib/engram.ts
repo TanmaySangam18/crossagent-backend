@@ -39,8 +39,9 @@ let schemaReady = false
 async function ensureSchema() {
   if (schemaReady || !process.env.DATABASE_URL) return
   const db = pool()
-  await db.query(`CREATE EXTENSION IF NOT EXISTS vector`)
-  await db.query(`
+  const run = async (sql: string) => { try { await db.query(sql) } catch { /* table/ext already exists or insufficient privs */ } }
+  await run(`CREATE EXTENSION IF NOT EXISTS vector`)
+  await run(`
     CREATE TABLE IF NOT EXISTS engram_memories (
       id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id     TEXT NOT NULL,
@@ -55,10 +56,10 @@ async function ensureSchema() {
       expires_at  TIMESTAMPTZ
     )
   `)
-  await db.query(`CREATE INDEX IF NOT EXISTS engram_user_idx  ON engram_memories(user_id)`)
-  await db.query(`CREATE INDEX IF NOT EXISTS engram_type_idx  ON engram_memories(user_id, mem_type)`)
-  await db.query(`CREATE INDEX IF NOT EXISTS engram_live_idx  ON engram_memories(user_id, is_latest) WHERE is_latest = TRUE`)
-  await db.query(`
+  await run(`CREATE INDEX IF NOT EXISTS engram_user_idx  ON engram_memories(user_id)`)
+  await run(`CREATE INDEX IF NOT EXISTS engram_type_idx  ON engram_memories(user_id, mem_type)`)
+  await run(`CREATE INDEX IF NOT EXISTS engram_live_idx  ON engram_memories(user_id, is_latest) WHERE is_latest = TRUE`)
+  await run(`
     CREATE TABLE IF NOT EXISTS engram_profiles (
       user_id    TEXT PRIMARY KEY,
       static_facts JSONB NOT NULL DEFAULT '[]',
