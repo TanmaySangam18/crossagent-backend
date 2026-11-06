@@ -27,7 +27,7 @@ app.get('/admin/engram-test', async (c) => {
     // Step 2: test LLM fact extraction
     const { GoogleGenerativeAI } = await import('@google/generative-ai')
     const genai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
-    const model = genai.getGenerativeModel({ model: 'gemini-1.5-flash' })
+    const model = genai.getGenerativeModel({ model: 'gemini-3.8-flash' })
     const r = await model.generateContent('Return exactly this JSON: [{"content":"Tanmay is a product manager","type":"fact"}]')
     const text = r.response.text().trim()
     steps.push({ step: 'llm', ok: true, text: text.slice(0, 200) })
