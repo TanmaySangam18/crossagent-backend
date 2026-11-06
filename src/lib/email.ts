@@ -1,6 +1,10 @@
 import { Resend } from 'resend'
 
-const resend = new Resend(process.env.RESEND_API_KEY!)
+let _resend: Resend | null = null
+function resend(): Resend {
+  if (!_resend) _resend = new Resend(process.env.RESEND_API_KEY ?? '')
+  return _resend
+}
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
@@ -19,7 +23,7 @@ export async function sendReceipt({
   question: string
   response: string
 }) {
-  await resend.emails.send({
+  await resend().emails.send({
     from: 'onboarding@resend.dev',
     to,
     subject: `${esc(targetAgent)} was called into ${esc(sourceAgent)}`,
