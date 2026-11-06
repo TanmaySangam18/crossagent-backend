@@ -76,7 +76,7 @@ memory.post('/store', async (c) => {
     const { userId, userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
     if (!userId) return c.json({ error: 'userId required' }, 400)
 
-    addMemory({ userId, question: message, response, sourceAgent, targetAgent }).catch(() => {})
+    await addMemory({ userId, question: message, response, sourceAgent, targetAgent })
 
     if (userEmail) {
       sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})

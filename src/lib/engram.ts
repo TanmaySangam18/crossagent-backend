@@ -31,7 +31,7 @@ function genAI(): GoogleGenerativeAI {
 
 let _pool: pg.Pool | null = null
 function pool(): pg.Pool {
-  if (!_pool) _pool = new Pool({ connectionString: process.env.DATABASE_URL })
+  if (!_pool) _pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
   return _pool
 }
 
