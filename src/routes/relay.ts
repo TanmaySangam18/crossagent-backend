@@ -1,5 +1,4 @@
 import { Hono } from 'hono'
-import Groq from 'groq-sdk'
 import Anthropic from '@anthropic-ai/sdk'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import { addMemory, searchMemories } from '../lib/engram.js'
@@ -7,7 +6,6 @@ import { sendReceipt } from '../lib/email.js'
 import 'dotenv/config'
 
 const relay = new Hono()
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! })
 const anthropic = process.env.ANTHROPIC_API_KEY
   ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
   : null
@@ -30,11 +28,9 @@ const AGENT_NAMES: Record<string, string> = {
   claude: 'Claude',
   gemini: 'Gemini',
   chatgpt: 'ChatGPT',
-  groq: 'Groq',
   perplexity: 'Perplexity',
   grok: 'Grok',
   mistral: 'Mistral',
-  copilot: 'Copilot',
 }
 
 function buildMessages(
@@ -88,17 +84,6 @@ async function callClaude(system: string, user: string): Promise<string> {
   return (msg.content[0] as Anthropic.TextBlock).text || ''
 }
 
-async function callGroq(system: string, user: string, model = 'qwen/qwen3.8-27b'): Promise<string> {
-  const result = await groq.chat.completions.create({
-    model,
-    max_tokens: 512,
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-  })
-  return result.choices[0]?.message?.content || ''
-}
 
 relay.post('/', async (c) => {
   try {
@@ -148,8 +133,6 @@ relay.post('/', async (c) => {
       response = await callGemini(system, user)
     } else if (target === 'claude' && anthropic) {
       response = await callClaude(system, user)
-    } else if (target === 'groq') {
-      response = await callGroq(system, user)
     } else {
       // Agent requires native routing (open in a tab) — no impersonation via relay
       return c.json({
