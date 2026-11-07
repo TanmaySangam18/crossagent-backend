@@ -14,34 +14,13 @@ app.use('*', cors({ origin: '*' }))
 app.get('/', (c) => c.json({ status: 'Crossagent.si API running', engine: 'Engram' }))
 
 app.get('/admin/engram-test', async (c) => {
-  const steps: any[] = []
+  const { addMemory, searchMemories } = await import('./lib/engram.js')
   try {
-    // Step 1: test embedding
-    const embedRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${process.env.GEMINI_API_KEY}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'models/gemini-embedding-001', content: { parts: [{ text: 'test' }] } }) }
-    )
-    const embedData = await embedRes.json() as any
-    steps.push({ step: 'embed', ok: !embedData.error, dim: embedData.embedding?.values?.length, error: embedData.error?.message })
-
-    // Step 2: test LLM fact extraction
-    const { GoogleGenerativeAI } = await import('@google/generative-ai')
-    const genai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
-    const model = genai.getGenerativeModel({ model: 'gemini-2.5-flash' })
-    const r = await model.generateContent('Return exactly this JSON: [{"content":"Tanmay is a product manager","type":"fact"}]')
-    const text = r.response.text().trim()
-    steps.push({ step: 'llm', ok: true, text: text.slice(0, 200) })
-
-    // Step 3: test DB connection
-    const pg = await import('pg')
-    const pool = new pg.default.Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
-    const dbr = await pool.query('SELECT COUNT(*) FROM engram_memories')
-    steps.push({ step: 'db', ok: true, count: dbr.rows[0].count })
-    await pool.end()
-
-    return c.json({ ok: true, steps, env: { hasGemini: !!process.env.GEMINI_API_KEY, hasDb: !!process.env.DATABASE_URL } })
+    await addMemory({ userId: 'debug_user', question: 'What is my job?', response: 'You are a product manager and entrepreneur building Crossagent.si in TypeScript.', sourceAgent: 'claude', targetAgent: 'chatgpt' })
+    const mems = await searchMemories('debug_user', 'product manager', 3)
+    return c.json({ ok: true, stored: mems.length, memories: mems, env: { hasGemini: !!process.env.GEMINI_API_KEY, hasSupabase: !!process.env.SUPABASE_URL } })
   } catch (e: any) {
-    return c.json({ ok: false, steps, error: e.message }, 500)
+    return c.json({ ok: false, error: e.message }, 500)
   }
 })
 

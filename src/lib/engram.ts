@@ -1,22 +1,27 @@
 /**
- * Engram — Crossagent's owned memory engine.
- *
- * Inspired by supermemory.ai's design philosophy:
- *   "Memory is not RAG" — facts are extracted, deduplicated, versioned,
- *   and temporally weighted; not just document chunks stored verbatim.
- *
- * Architecture:
- *   engram_memories  — atomic facts about the user, with pgvector embeddings
- *   engram_profiles  — fast static/dynamic summary per user (~50ms retrieval)
- *
- * Pipeline: ingest → LLM extract → embed → deduplicate → store → profile rebuild
+ * Engram — Crossagent's memory engine.
+ * Uses Supabase JS client (HTTPS/REST) so it works from Vercel Lambda (IPv4-only).
+ * pgvector similarity search is handled via SQL RPCs: engram_search, engram_find_dup.
  */
 
-import pg from 'pg'
+import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import 'dotenv/config'
 
-const { Pool } = pg
+// ─── Supabase client ──────────────────────────────────────────────────────────
+
+let _sb: SupabaseClient | null = null
+function sb(): SupabaseClient {
+  if (!_sb) {
+    const url = process.env.SUPABASE_URL
+    const key = process.env.SUPABASE_SERVICE_KEY
+    if (!url || !key) throw new Error('SUPABASE_URL or SUPABASE_SERVICE_KEY not set')
+    _sb = createClient(url, key, { auth: { persistSession: false } })
+  }
+  return _sb
+}
+
+// ─── Gemini client ────────────────────────────────────────────────────────────
 
 let _genAI: GoogleGenerativeAI | null = null
 function genAI(): GoogleGenerativeAI {
@@ -27,52 +32,7 @@ function genAI(): GoogleGenerativeAI {
   return _genAI
 }
 
-// ─── DB pool ──────────────────────────────────────────────────────────────────
-
-let _pool: pg.Pool | null = null
-function pool(): pg.Pool {
-  if (!_pool) _pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
-  return _pool
-}
-
-let schemaReady = false
-async function ensureSchema() {
-  if (schemaReady || !process.env.DATABASE_URL) return
-  const db = pool()
-  const run = async (sql: string) => { try { await db.query(sql) } catch { /* table/ext already exists or insufficient privs */ } }
-  await run(`CREATE EXTENSION IF NOT EXISTS vector`)
-  await run(`
-    CREATE TABLE IF NOT EXISTS engram_memories (
-      id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id     TEXT NOT NULL,
-      content     TEXT NOT NULL,
-      embedding   vector(3072),
-      mem_type    TEXT NOT NULL DEFAULT 'fact',
-      src_agent   TEXT DEFAULT '',
-      tgt_agent   TEXT DEFAULT '',
-      strength    REAL NOT NULL DEFAULT 1.0,
-      is_latest   BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      expires_at  TIMESTAMPTZ
-    )
-  `)
-  await run(`CREATE INDEX IF NOT EXISTS engram_user_idx  ON engram_memories(user_id)`)
-  await run(`CREATE INDEX IF NOT EXISTS engram_type_idx  ON engram_memories(user_id, mem_type)`)
-  await run(`CREATE INDEX IF NOT EXISTS engram_live_idx  ON engram_memories(user_id, is_latest) WHERE is_latest = TRUE`)
-  await run(`
-    CREATE TABLE IF NOT EXISTS engram_profiles (
-      user_id    TEXT PRIMARY KEY,
-      static_facts JSONB NOT NULL DEFAULT '[]',
-      dynamic_ctx  JSONB NOT NULL DEFAULT '[]',
-      updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `)
-  schemaReady = true
-}
-
 // ─── Embedding ────────────────────────────────────────────────────────────────
-// Call the stable v1 endpoint directly — text-embedding-004 isn't on v1beta
-// which is what @google/generative-ai SDK 0.24.x defaults to.
 
 async function embed(text: string): Promise<number[]> {
   const res = await fetch(
@@ -127,22 +87,16 @@ Output ONLY this JSON (no prose): [{"content":"...","type":"fact|preference|epis
   }
 }
 
-// ─── Deduplication ────────────────────────────────────────────────────────────
+// ─── Deduplication via RPC ────────────────────────────────────────────────────
 
-// Returns the UUID of a semantically-duplicate existing memory, or null
 async function findDuplicate(userId: string, vec: number[]): Promise<string | null> {
-  if (!process.env.DATABASE_URL) return null
-  const db = pool()
-  const r = await db.query(
-    `SELECT id, 1 - (embedding <=> $1::vector) AS similarity
-     FROM engram_memories
-     WHERE user_id = $2 AND is_latest = TRUE
-       AND (expires_at IS NULL OR expires_at > NOW())
-     ORDER BY embedding <=> $1::vector
-     LIMIT 1`,
-    [JSON.stringify(vec), userId]
-  )
-  if (r.rows.length && r.rows[0].similarity > 0.92) return r.rows[0].id
+  if (!process.env.SUPABASE_URL) return null
+  const { data, error } = await sb().rpc('engram_find_dup', {
+    p_user_id: userId,
+    p_embedding: `[${vec.join(',')}]`,
+  })
+  if (error || !data?.length) return null
+  if (data[0].similarity > 0.92) return data[0].id
   return null
 }
 
@@ -161,10 +115,8 @@ export async function addMemory({
   sourceAgent: string
   targetAgent: string
 }) {
-  if (!process.env.DATABASE_URL || !process.env.GEMINI_API_KEY) return
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return
   try {
-    await ensureSchema()
-    const db = pool()
     const facts = await extractFacts(question, response, targetAgent)
     if (!facts.length) return
 
@@ -174,26 +126,26 @@ export async function addMemory({
       const dupId = await findDuplicate(userId, vec)
 
       if (dupId) {
-        // Version the existing memory — mark old as superseded, insert updated
-        await db.query(`UPDATE engram_memories SET is_latest = FALSE WHERE id = $1`, [dupId])
+        await sb().from('engram_memories').update({ is_latest: false }).eq('id', dupId)
       }
 
       const expiresAt = fact.type === 'episode'
-        ? new Date(Date.now() + 21 * 24 * 60 * 60 * 1000) // episodes expire in 21 days
+        ? new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString()
         : null
 
-      await db.query(
-        `INSERT INTO engram_memories
-           (user_id, content, embedding, mem_type, src_agent, tgt_agent, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [userId, fact.content, JSON.stringify(vec), fact.type, sourceAgent, targetAgent, expiresAt]
-      )
+      await sb().from('engram_memories').insert({
+        user_id: userId,
+        content: fact.content,
+        embedding: `[${vec.join(',')}]`,
+        mem_type: fact.type,
+        src_agent: sourceAgent,
+        tgt_agent: targetAgent,
+        expires_at: expiresAt,
+      })
       stored++
     }
 
     console.log(`✓ Engram: stored ${stored} memories for ${userId}`)
-
-    // Rebuild profile in background (non-blocking)
     rebuildProfile(userId).catch(() => {})
   } catch (e) {
     console.warn('⚠ Engram addMemory failed (non-fatal):', (e as any).message)
@@ -205,23 +157,16 @@ export async function searchMemories(
   query: string,
   limit = 5
 ): Promise<Array<{ id: string; content: string; mem_type: string; src_agent: string; tgt_agent: string; score: number }>> {
-  if (!process.env.DATABASE_URL || !process.env.GEMINI_API_KEY) return []
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return []
   try {
-    await ensureSchema()
-    const db = pool()
     const vec = await embed(query)
-    const r = await db.query(
-      `SELECT id::text, content, mem_type, src_agent, tgt_agent,
-              1 - (embedding <=> $1::vector) AS score
-       FROM engram_memories
-       WHERE user_id = $2
-         AND is_latest = TRUE
-         AND (expires_at IS NULL OR expires_at > NOW())
-       ORDER BY embedding <=> $1::vector
-       LIMIT $3`,
-      [JSON.stringify(vec), userId, limit]
-    )
-    return r.rows.filter(row => row.score > 0.45)
+    const { data, error } = await sb().rpc('engram_search', {
+      p_user_id: userId,
+      p_embedding: `[${vec.join(',')}]`,
+      p_limit: limit,
+    })
+    if (error) throw new Error(error.message)
+    return (data ?? []).filter((r: any) => r.score > 0.45)
   } catch (e) {
     console.warn('⚠ Engram searchMemories failed (non-fatal):', (e as any).message)
     return []
@@ -229,42 +174,34 @@ export async function searchMemories(
 }
 
 export async function listAllMemories(userId: string) {
-  if (!process.env.DATABASE_URL) return []
+  if (!process.env.SUPABASE_URL) return []
   try {
-    await ensureSchema()
-    const db = pool()
-    const r = await db.query(
-      `SELECT id::text, content, mem_type, src_agent, tgt_agent, strength, created_at, expires_at
-       FROM engram_memories
-       WHERE user_id = $1
-         AND is_latest = TRUE
-         AND (expires_at IS NULL OR expires_at > NOW())
-       ORDER BY created_at DESC
-       LIMIT 100`,
-      [userId]
-    )
-    return r.rows
+    const { data, error } = await sb()
+      .from('engram_memories')
+      .select('id, content, mem_type, src_agent, tgt_agent, strength, created_at, expires_at')
+      .eq('user_id', userId)
+      .eq('is_latest', true)
+      .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+      .order('created_at', { ascending: false })
+      .limit(100)
+    if (error) throw new Error(error.message)
+    return data ?? []
   } catch {
     return []
   }
 }
 
 export async function deleteMemory(userId: string, id: string) {
-  if (!process.env.DATABASE_URL) return
+  if (!process.env.SUPABASE_URL) return
   try {
-    await ensureSchema()
-    const db = pool()
-    await db.query(
-      `UPDATE engram_memories SET is_latest = FALSE WHERE id = $1::uuid AND user_id = $2`,
-      [id, userId]
-    )
+    await sb().from('engram_memories').update({ is_latest: false }).eq('id', id).eq('user_id', userId)
   } catch (e) {
     console.warn('⚠ Engram deleteMemory failed:', (e as any).message)
   }
 }
 
 export async function askMemory(userId: string, question: string): Promise<string> {
-  if (!process.env.DATABASE_URL || !process.env.GEMINI_API_KEY) {
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) {
     return 'Memory backend not configured.'
   }
   try {
@@ -298,64 +235,55 @@ Answer:`
 }
 
 export async function getProfile(userId: string): Promise<{ static_facts: string[]; dynamic_ctx: string[] }> {
-  if (!process.env.DATABASE_URL) return { static_facts: [], dynamic_ctx: [] }
+  if (!process.env.SUPABASE_URL) return { static_facts: [], dynamic_ctx: [] }
   try {
-    await ensureSchema()
-    const db = pool()
-    const r = await db.query(`SELECT static_facts, dynamic_ctx FROM engram_profiles WHERE user_id = $1`, [userId])
-    if (!r.rows.length) return { static_facts: [], dynamic_ctx: [] }
-    return { static_facts: r.rows[0].static_facts, dynamic_ctx: r.rows[0].dynamic_ctx }
+    const { data } = await sb().from('engram_profiles').select('static_facts, dynamic_ctx').eq('user_id', userId).single()
+    if (!data) return { static_facts: [], dynamic_ctx: [] }
+    return { static_facts: data.static_facts, dynamic_ctx: data.dynamic_ctx }
   } catch {
     return { static_facts: [], dynamic_ctx: [] }
   }
 }
 
 export async function countMonthlyMemories(userId: string): Promise<number> {
-  if (!process.env.DATABASE_URL) return 0
+  if (!process.env.SUPABASE_URL) return 0
   try {
-    await ensureSchema()
-    const db = pool()
-    const start = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-    const r = await db.query(
-      `SELECT COUNT(*) AS count FROM engram_memories WHERE user_id = $1 AND created_at >= $2`,
-      [userId, start]
-    )
-    return parseInt(r.rows[0].count, 10)
+    const start = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString()
+    const { count } = await sb()
+      .from('engram_memories')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .gte('created_at', start)
+    return count ?? 0
   } catch {
     return 0
   }
 }
 
-// ─── Profile rebuild (background) ─────────────────────────────────────────────
+// ─── Profile rebuild ──────────────────────────────────────────────────────────
 
 async function rebuildProfile(userId: string) {
-  if (!process.env.DATABASE_URL || !process.env.GEMINI_API_KEY) return
+  if (!process.env.SUPABASE_URL) return
   try {
-    const db = pool()
-    const r = await db.query(
-      `SELECT content, mem_type FROM engram_memories
-       WHERE user_id = $1 AND is_latest = TRUE
-         AND (expires_at IS NULL OR expires_at > NOW())
-       ORDER BY created_at DESC LIMIT 40`,
-      [userId]
-    )
-    if (!r.rows.length) return
+    const { data } = await sb()
+      .from('engram_memories')
+      .select('content, mem_type')
+      .eq('user_id', userId)
+      .eq('is_latest', true)
+      .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+      .order('created_at', { ascending: false })
+      .limit(40)
+    if (!data?.length) return
 
-    const facts = r.rows.filter((row: any) => row.mem_type === 'fact' || row.mem_type === 'preference')
-    const episodes = r.rows.filter((row: any) => row.mem_type === 'episode')
+    const facts = data.filter((r: any) => ['fact', 'preference'].includes(r.mem_type))
+    const episodes = data.filter((r: any) => r.mem_type === 'episode')
 
-    const staticFacts = facts.slice(0, 12).map((row: any) => row.content)
-    const dynamicCtx = episodes.slice(0, 6).map((row: any) => row.content)
-
-    await db.query(
-      `INSERT INTO engram_profiles (user_id, static_facts, dynamic_ctx, updated_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (user_id) DO UPDATE
-         SET static_facts = EXCLUDED.static_facts,
-             dynamic_ctx  = EXCLUDED.dynamic_ctx,
-             updated_at   = NOW()`,
-      [userId, JSON.stringify(staticFacts), JSON.stringify(dynamicCtx)]
-    )
+    await sb().from('engram_profiles').upsert({
+      user_id: userId,
+      static_facts: facts.slice(0, 12).map((r: any) => r.content),
+      dynamic_ctx: episodes.slice(0, 6).map((r: any) => r.content),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id' })
   } catch {
     // non-fatal
   }
