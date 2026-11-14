@@ -1,0 +1,30 @@
+name: crossagent-engram
+version: 1.0.0
+description: "Persistent cross-AI memory — store, search, and recall facts across Claude, ChatGPT, Gemini, Grok, Perplexity, Mistral, and Copilot."
+author: Tanmay Sangam
+homepage: https://crossagent.si
+documentationUrl: https://crossagent.si/docs
+license: MIT
+
+server:
+  type: http
+  url: https://backend-wine-phi-85.vercel.app/mcp
+  transport: streamable-http
+
+tools:
+  - name: remember
+    description: Store a fact, preference, or current activity about the user
+  - name: recall
+    description: Semantic vector search over stored memories
+  - name: get_context
+    description: Get pre-formatted system prompt injection string with top memories
+  - name: get_profile
+    description: Get full user profile (static facts + dynamic context)
+  - name: list_memories
+    description: List all stored memories, most recent first
+
+config:
+  - name: user_id
+    description: "Your stable user identifier (Clerk user ID or any stable string)"
+    required: true
+    type: string

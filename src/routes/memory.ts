@@ -4,6 +4,7 @@ import { sendReceipt, sendDigestEmail } from '../lib/email.js'
 import { checkAndIncrement } from '../lib/billing.js'
 import { requireAuth, requireAnyAuth } from '../middleware/auth.js'
 import { createApiKey, listApiKeys, deleteApiKey } from '../lib/apikeys.js'
+import { logAuditEvent } from '../lib/audit.js'
 
 type Env = { Variables: { userId: string } }
 const memory = new Hono<Env>()
@@ -49,6 +50,7 @@ memory.post('/store', requireAnyAuth, async (c) => {
     }
 
     await addMemory({ userId, question: message, response, sourceAgent, targetAgent })
+    logAuditEvent(userId, 'store', { query: message?.slice(0, 300), aiModel: targetAgent || sourceAgent }).catch(() => {})
     if (userEmail) sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})
     return c.json({ ok: true })
   } catch (e: any) {
@@ -84,6 +86,7 @@ memory.get('/search', async (c) => {
     const gate = await checkAndIncrement(userId, 'search')
     if (!gate.allowed) return c.json({ error: `Monthly search limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
     const memories = await searchMemories(userId, q)
+    logAuditEvent(userId, 'search', { query: q }).catch(() => {})
     return c.json({ memories })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
@@ -183,6 +186,7 @@ memory.post('/ask', async (c) => {
     const gate = await checkAndIncrement(userId, 'ask')
     if (!gate.allowed) return c.json({ error: `Monthly ask limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
     const response = await askMemory(userId, question)
+    logAuditEvent(userId, 'ask', { query: question?.slice(0, 300) }).catch(() => {})
     return c.json({ response })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)

@@ -53,9 +53,13 @@ async function embed(text: string): Promise<number[]> {
 
 // ─── Fact extraction ──────────────────────────────────────────────────────────
 
+const VALID_CATEGORIES = ['work', 'tech', 'personal', 'learning', 'preferences', 'projects', 'people', 'other'] as const
+type Category = typeof VALID_CATEGORIES[number]
+
 interface Fact {
   content: string
   type: 'fact' | 'preference' | 'episode'
+  category: Category
 }
 
 async function extractFacts(question: string, response: string, targetAgent: string): Promise<Fact[]> {
@@ -70,10 +74,19 @@ Rules:
 - type "fact"       → permanent info (name, location, job, tech stack)
 - type "preference" → what the user likes, prefers, or wants
 - type "episode"    → time-bound activity ("working on X", "studying for Y")
+- category: exactly one of work|tech|personal|learning|preferences|projects|people|other
+  work        → job, role, company, career, colleagues
+  tech        → tools, languages, frameworks, software, dev environment
+  personal    → name, age, location, family, health, identity
+  learning    → courses, studying, books, certifications, goals
+  preferences → likes, dislikes, habits, communication style, aesthetic
+  projects    → side projects, startups, initiatives, products being built
+  people      → contacts, relationships, mentors, collaborators
+  other       → anything else
 - Skip anything that is generic AI knowledge, not about the user specifically
 - Return [] if nothing user-specific can be inferred
 
-Output ONLY this JSON (no prose): [{"content":"...","type":"fact|preference|episode"}]`
+Output ONLY this JSON (no prose): [{"content":"...","type":"fact|preference|episode","category":"work|tech|personal|learning|preferences|projects|people|other"}]`
 
   try {
     const r = await model.generateContent(prompt)
@@ -82,6 +95,7 @@ Output ONLY this JSON (no prose): [{"content":"...","type":"fact|preference|epis
     if (!match) return []
     const parsed = JSON.parse(match[0]) as Fact[]
     return parsed.filter(f => f.content && ['fact', 'preference', 'episode'].includes(f.type))
+      .map(f => ({ ...f, category: VALID_CATEGORIES.includes(f.category) ? f.category : 'other' }))
   } catch {
     return []
   }
@@ -138,6 +152,7 @@ export async function addMemory({
         content: fact.content,
         embedding: `[${vec.join(',')}]`,
         mem_type: fact.type,
+        category: fact.category || 'other',
         src_agent: sourceAgent,
         tgt_agent: targetAgent,
         expires_at: expiresAt,
@@ -178,7 +193,7 @@ export async function listAllMemories(userId: string) {
   try {
     const { data, error } = await sb()
       .from('engram_memories')
-      .select('id, content, mem_type, src_agent, tgt_agent, strength, created_at, expires_at')
+      .select('id, content, mem_type, category, src_agent, tgt_agent, strength, created_at, expires_at')
       .eq('user_id', userId)
       .eq('is_latest', true)
       .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
@@ -198,6 +213,125 @@ export async function deleteMemory(userId: string, id: string) {
   } catch (e) {
     console.warn('⚠ Engram deleteMemory failed:', (e as any).message)
   }
+}
+
+export async function updateMemory(userId: string, id: string, content: string) {
+  if (!process.env.SUPABASE_URL) return
+  const vec = await embed(content)
+  await sb()
+    .from('engram_memories')
+    .update({ content, embedding: `[${vec.join(',')}]` })
+    .eq('id', id)
+    .eq('user_id', userId)
+}
+
+export async function addManualMemory(userId: string, text: string) {
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return
+  const vec = await embed(text)
+  const dupId = await findDuplicate(userId, vec)
+  if (dupId) {
+    await sb().from('engram_memories').update({ is_latest: false }).eq('id', dupId)
+  }
+  await sb().from('engram_memories').insert({
+    user_id: userId,
+    content: text,
+    embedding: `[${vec.join(',')}]`,
+    mem_type: 'fact',
+    category: 'other',
+    src_agent: 'manual',
+    tgt_agent: 'manual',
+    expires_at: null,
+  })
+  rebuildProfile(userId).catch(() => {})
+}
+
+export async function importFromUrl(userId: string, url: string): Promise<number> {
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return 0
+
+  // Fetch page with timeout
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10000)
+  let html: string
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Crossagent/1.0)' },
+    })
+    html = await res.text()
+  } finally {
+    clearTimeout(timer)
+  }
+
+  // Strip HTML → plain text
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&[a-z]+;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 5000)
+
+  if (text.length < 50) return 0
+
+  // Extract facts via Gemini
+  const model = genAI().getGenerativeModel({ model: 'gemini-2.5-flash' })
+  const prompt = `You are Engram, a memory extraction engine. The user has shared a webpage. Extract specific facts ABOUT THE USER from this content — it could be their LinkedIn, portfolio, GitHub, blog, or any page about them.
+
+Page content:
+"${text}"
+
+Rules:
+- Each fact is one sentence, ≤ 20 words, specifically about the person who owns or wrote this page
+- type "fact"       → permanent info (name, location, job, company, tech stack, education)
+- type "preference" → what they like, their style, their interests
+- type "episode"    → current activities ("currently working at X", "building Y")
+- category: exactly one of work|tech|personal|learning|preferences|projects|people|other
+- Skip generic page content not about the person
+- Return [] if nothing person-specific can be inferred
+
+Output ONLY valid JSON (no prose): [{"content":"...","type":"fact|preference|episode","category":"work|tech|personal|learning|preferences|projects|people|other"}]`
+
+  let facts: Array<{ content: string; type: 'fact' | 'preference' | 'episode' }> = []
+  try {
+    const r = await model.generateContent(prompt)
+    const raw = r.response.text().trim()
+    const match = raw.match(/\[[\s\S]*?\]/)
+    if (match) {
+      facts = JSON.parse(match[0])
+      facts = facts.filter(f => f.content && ['fact', 'preference', 'episode'].includes(f.type))
+    }
+  } catch {
+    return 0
+  }
+
+  // Store each fact, deduplicating
+  let stored = 0
+  for (const fact of facts) {
+    const vec = await embed(fact.content)
+    const dupId = await findDuplicate(userId, vec)
+    if (dupId) {
+      await sb().from('engram_memories').update({ is_latest: false }).eq('id', dupId)
+    }
+    const expiresAt = fact.type === 'episode'
+      ? new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString()
+      : null
+    const cat = (fact as any).category
+    await sb().from('engram_memories').insert({
+      user_id: userId,
+      content: fact.content,
+      embedding: `[${vec.join(',')}]`,
+      mem_type: fact.type,
+      category: VALID_CATEGORIES.includes(cat) ? cat : 'other',
+      src_agent: 'url-import',
+      tgt_agent: 'url-import',
+      expires_at: expiresAt,
+    })
+    stored++
+  }
+
+  if (stored > 0) rebuildProfile(userId).catch(() => {})
+  return stored
 }
 
 export async function askMemory(userId: string, question: string): Promise<string> {
@@ -286,5 +420,178 @@ async function rebuildProfile(userId: string) {
     }, { onConflict: 'user_id' })
   } catch {
     // non-fatal
+  }
+}
+
+// ─── Context string (used by MCP get_context tool) ───────────────────────────
+
+export async function getContextString(userId: string, prompt?: string, limit = 10): Promise<string> {
+  const [memories, patternSignal] = await Promise.all([
+    searchMemories(userId, prompt || 'facts preferences background context', limit),
+    import('./patterns.js').then(m => m.getPatternSignal(userId)).catch(() => ''),
+  ])
+  if (!memories.length) return 'No stored memories for this user yet.'
+  const lines = memories.map(m => `- [${m.mem_type}] ${m.content}`)
+  const memBlock = `Known facts about the user:\n${lines.join('\n')}`
+  return patternSignal ? `${patternSignal}\n\n${memBlock}` : memBlock
+}
+
+// ─── Text import (paste bio, resume, notes) ───────────────────────────────────
+
+export async function importFromText(userId: string, text: string): Promise<number> {
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return 0
+
+  const model = genAI().getGenerativeModel({ model: 'gemini-2.5-flash' })
+  const prompt = `You are Engram. Extract specific facts ABOUT THE USER from this text they pasted. It may be a bio, resume, LinkedIn summary, notes, or any personal text.
+
+Text: "${text.slice(0, 6000)}"
+
+Rules:
+- Each fact is one sentence, ≤ 20 words, specifically about the person who wrote or is described in this text
+- type "fact"       → permanent info (name, job, company, location, tech stack, education)
+- type "preference" → what they like, prefer, or value
+- type "episode"    → current activities or in-progress work
+- category: exactly one of work|tech|personal|learning|preferences|projects|people|other
+- Skip generic content not about the person
+- Return [] if nothing person-specific can be inferred
+
+Output ONLY valid JSON (no prose): [{"content":"...","type":"fact|preference|episode","category":"work|tech|personal|learning|preferences|projects|people|other"}]`
+
+  let facts: Array<{ content: string; type: string; category: string }> = []
+  try {
+    const r = await model.generateContent(prompt)
+    const raw = r.response.text().trim()
+    const match = raw.match(/\[[\s\S]*?\]/)
+    if (match) {
+      const parsed = JSON.parse(match[0])
+      facts = parsed.filter((f: any) => f.content && ['fact', 'preference', 'episode'].includes(f.type))
+    }
+  } catch {
+    return 0
+  }
+
+  let stored = 0
+  for (const fact of facts) {
+    const vec = await embed(fact.content)
+    const dupId = await findDuplicate(userId, vec)
+    if (dupId) await sb().from('engram_memories').update({ is_latest: false }).eq('id', dupId)
+    const cat = VALID_CATEGORIES.includes(fact.category as Category) ? fact.category as Category : 'other'
+    await sb().from('engram_memories').insert({
+      user_id: userId,
+      content: fact.content,
+      embedding: `[${vec.join(',')}]`,
+      mem_type: fact.type,
+      category: cat,
+      src_agent: 'text-import',
+      tgt_agent: 'text-import',
+      expires_at: fact.type === 'episode' ? new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString() : null,
+    })
+    stored++
+  }
+
+  if (stored > 0) rebuildProfile(userId).catch(() => {})
+  return stored
+}
+
+// ─── Spaces ───────────────────────────────────────────────────────────────────
+
+export async function createSpace(userId: string, name: string, description = '', color = '#3b82f6') {
+  if (!process.env.SUPABASE_URL) throw new Error('Supabase not configured')
+  const { data, error } = await sb()
+    .from('memory_spaces')
+    .insert({ user_id: userId, name, description, color })
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  return data
+}
+
+export async function listSpaces(userId: string) {
+  if (!process.env.SUPABASE_URL) return []
+  const { data, error } = await sb()
+    .from('memory_spaces')
+    .select('id, name, description, color, created_at')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+export async function deleteSpace(userId: string, spaceId: string) {
+  if (!process.env.SUPABASE_URL) return
+  await sb().from('memory_spaces').delete().eq('id', spaceId).eq('user_id', userId)
+}
+
+export async function assignMemoryToSpace(userId: string, memoryId: string, spaceId: string | null) {
+  if (!process.env.SUPABASE_URL) return
+  await sb()
+    .from('engram_memories')
+    .update({ space_id: spaceId } as any)
+    .eq('id', memoryId)
+    .eq('user_id', userId)
+}
+
+export async function listMemoriesInSpace(userId: string, spaceId: string) {
+  if (!process.env.SUPABASE_URL) return []
+  const { data, error } = await sb()
+    .from('engram_memories')
+    .select('id, content, mem_type, category, src_agent, tgt_agent, strength, created_at, expires_at')
+    .eq('user_id', userId)
+    .eq('space_id' as any, spaceId)
+    .eq('is_latest', true)
+    .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+    .order('created_at', { ascending: false })
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+// ─── Weekly digest data ───────────────────────────────────────────────────────
+
+export async function getWeeklyDigestData(): Promise<
+  Array<{ userId: string; email: string; memories: Array<{ content: string; category: string; mem_type: string }> }>
+> {
+  if (!process.env.SUPABASE_URL) return []
+  try {
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+
+    const { data: recent } = await sb()
+      .from('engram_memories')
+      .select('user_id, content, category, mem_type')
+      .gte('created_at', since)
+      .eq('is_latest', true)
+
+    if (!recent?.length) return []
+
+    const userIds = [...new Set(recent.map((r: any) => r.user_id))]
+
+    const { data: subs } = await sb()
+      .from('user_subscriptions')
+      .select('user_id, email')
+      .in('user_id', userIds)
+      .not('email', 'is', null)
+
+    if (!subs?.length) return []
+
+    const emailMap = Object.fromEntries(subs.map((s: any) => [s.user_id, s.email]))
+
+    const byUser: Record<string, typeof recent> = {}
+    for (const m of recent) {
+      if (!emailMap[(m as any).user_id]) continue
+      if (!byUser[(m as any).user_id]) byUser[(m as any).user_id] = []
+      byUser[(m as any).user_id].push(m)
+    }
+
+    return Object.entries(byUser).map(([userId, memories]) => ({
+      userId,
+      email: emailMap[userId],
+      memories: (memories as any[]).map(m => ({
+        content: m.content,
+        category: m.category || 'other',
+        mem_type: m.mem_type,
+      })),
+    }))
+  } catch (e) {
+    console.warn('⚠ getWeeklyDigestData failed:', (e as any).message)
+    return []
   }
 }
