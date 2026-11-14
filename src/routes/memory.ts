@@ -1,19 +1,73 @@
 import { Hono } from 'hono'
-import { countMonthlyMemories, listAllMemories, deleteMemory, searchMemories, askMemory, getProfile, addMemory } from '../lib/engram.js'
-import { sendReceipt } from '../lib/email.js'
+import { countMonthlyMemories, listAllMemories, deleteMemory, updateMemory, addManualMemory, importFromUrl, importFromText, searchMemories, askMemory, getProfile, addMemory, getWeeklyDigestData } from '../lib/engram.js'
+import { sendReceipt, sendDigestEmail } from '../lib/email.js'
+import { checkAndIncrement } from '../lib/billing.js'
+import { requireAuth, requireAnyAuth } from '../middleware/auth.js'
+import { createApiKey, listApiKeys, deleteApiKey } from '../lib/apikeys.js'
 
-const memory = new Hono()
+type Env = { Variables: { userId: string } }
+const memory = new Hono<Env>()
+
+// ── Cron-only: no user auth ───────────────────────────────────────────────────
+
+memory.post('/digest', async (c) => {
+  if (c.req.header('x-cron-secret') !== process.env.CRON_SECRET) return c.json({ error: 'unauthorized' }, 401)
+  try {
+    const users = await getWeeklyDigestData()
+    if (!users.length) return c.json({ sent: 0 })
+    const weekDate = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+    let sent = 0
+    const { getPatternReport } = await import('../lib/patterns.js')
+    for (const { email, userId, memories } of users) {
+      const byCategory: Record<string, string[]> = {}
+      for (const m of memories) {
+        const cat = m.category || 'other'
+        if (!byCategory[cat]) byCategory[cat] = []
+        byCategory[cat].push(m.content)
+      }
+      const patternReport = userId ? await getPatternReport(userId).catch(() => undefined) : undefined
+      await sendDigestEmail({ to: email, weekDate, memoriesByCategory: byCategory, patternReport })
+      sent++
+    }
+    return c.json({ sent })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// ── Extension store: accepts Clerk JWT ───────────────────────────────────────
+// Called by Chrome extension after every AI response — userId comes from token
+
+memory.post('/store', requireAnyAuth, async (c) => {
+  try {
+    const userId = c.get('userId')
+    const { userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
+
+    const gate = await checkAndIncrement(userId, 'store')
+    if (!gate.allowed) {
+      return c.json({ error: `Monthly store limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
+    }
+
+    await addMemory({ userId, question: message, response, sourceAgent, targetAgent })
+    if (userEmail) sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// ── All routes below require Clerk JWT or API key ────────────────────────────
+
+memory.use('*', requireAnyAuth)
 
 memory.get('/usage', async (c) => {
-  const userId = c.req.query('userId')
-  if (!userId) return c.json({ error: 'userId required' }, 400)
+  const userId = c.get('userId')
   const count = await countMonthlyMemories(userId)
   return c.json({ count, limit: 200, allowed: count < 200 })
 })
 
 memory.get('/list', async (c) => {
-  const userId = c.req.query('userId')
-  if (!userId) return c.json({ error: 'userId required' }, 400)
+  const userId = c.get('userId')
   try {
     const memories = await listAllMemories(userId)
     return c.json({ memories })
@@ -23,10 +77,12 @@ memory.get('/list', async (c) => {
 })
 
 memory.get('/search', async (c) => {
-  const userId = c.req.query('userId')
+  const userId = c.get('userId')
   const q = c.req.query('q')
-  if (!userId || !q) return c.json({ error: 'userId and q required' }, 400)
+  if (!q) return c.json({ error: 'q required' }, 400)
   try {
+    const gate = await checkAndIncrement(userId, 'search')
+    if (!gate.allowed) return c.json({ error: `Monthly search limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
     const memories = await searchMemories(userId, q)
     return c.json({ memories })
   } catch (e: any) {
@@ -35,8 +91,7 @@ memory.get('/search', async (c) => {
 })
 
 memory.get('/profile', async (c) => {
-  const userId = c.req.query('userId')
-  if (!userId) return c.json({ error: 'userId required' }, 400)
+  const userId = c.get('userId')
   try {
     const profile = await getProfile(userId)
     return c.json({ profile })
@@ -45,11 +100,36 @@ memory.get('/profile', async (c) => {
   }
 })
 
-// DELETE /memory/delete/:id?userId=  (id is a UUID string)
-memory.delete('/delete/:id', async (c) => {
-  const userId = c.req.query('userId')
+memory.get('/context', async (c) => {
+  const userId = c.get('userId')
+  const prompt = c.req.query('prompt') || 'facts preferences background'
+  const limit = Math.min(parseInt(c.req.query('limit') || '8'), 20)
+  try {
+    const memories = await searchMemories(userId, prompt, limit)
+    if (!memories.length) return c.json({ context: '', memories: [] })
+    const lines = memories.map(m => `- [${m.mem_type}] ${m.content}`)
+    return c.json({ context: `Known facts about the user:\n${lines.join('\n')}`, memories })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.patch('/:id', async (c) => {
+  const userId = c.get('userId')
   const id = c.req.param('id')
-  if (!userId || !id) return c.json({ error: 'userId and id required' }, 400)
+  try {
+    const { content } = await c.req.json()
+    if (!content || typeof content !== 'string') return c.json({ error: 'content required' }, 400)
+    await updateMemory(userId, id, content.trim())
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.delete('/delete/:id', async (c) => {
+  const userId = c.get('userId')
+  const id = c.req.param('id')
   try {
     await deleteMemory(userId, id)
     return c.json({ ok: true })
@@ -58,11 +138,50 @@ memory.delete('/delete/:id', async (c) => {
   }
 })
 
-// POST /memory/ask — natural language query over user's memories
-memory.post('/ask', async (c) => {
+memory.post('/manual', async (c) => {
+  const userId = c.get('userId')
   try {
-    const { userId, question } = await c.req.json()
-    if (!userId || !question) return c.json({ error: 'userId and question required' }, 400)
+    const { text } = await c.req.json()
+    if (!text) return c.json({ error: 'text required' }, 400)
+    await addManualMemory(userId, text.trim())
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.post('/import-text', async (c) => {
+  const userId = c.get('userId')
+  try {
+    const { text } = await c.req.json()
+    if (!text || text.trim().length < 10) return c.json({ error: 'text too short' }, 400)
+    const count = await importFromText(userId, text.trim())
+    return c.json({ ok: true, count })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.post('/import-url', async (c) => {
+  const userId = c.get('userId')
+  try {
+    const { url } = await c.req.json()
+    if (!url) return c.json({ error: 'url required' }, 400)
+    try { new URL(url) } catch { return c.json({ error: 'Invalid URL' }, 400) }
+    const count = await importFromUrl(userId, url)
+    return c.json({ ok: true, count })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.post('/ask', async (c) => {
+  const userId = c.get('userId')
+  try {
+    const { question } = await c.req.json()
+    if (!question) return c.json({ error: 'question required' }, 400)
+    const gate = await checkAndIncrement(userId, 'ask')
+    if (!gate.allowed) return c.json({ error: `Monthly ask limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
     const response = await askMemory(userId, question)
     return c.json({ response })
   } catch (e: any) {
@@ -70,21 +189,26 @@ memory.post('/ask', async (c) => {
   }
 })
 
-// POST /memory/store — called by extension after every native response
-memory.post('/store', async (c) => {
-  try {
-    const { userId, userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
-    if (!userId) return c.json({ error: 'userId required' }, 400)
+// ── API key management ────────────────────────────────────────────────────────
 
-    await addMemory({ userId, question: message, response, sourceAgent, targetAgent })
+memory.get('/api-keys', async (c) => {
+  const userId = c.get('userId')
+  const keys = await listApiKeys(userId)
+  return c.json({ keys })
+})
 
-    if (userEmail) {
-      sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})
-    }
-    return c.json({ ok: true })
-  } catch (e: any) {
-    return c.json({ error: e.message }, 500)
-  }
+memory.post('/api-keys', async (c) => {
+  const userId = c.get('userId')
+  const { name } = await c.req.json().catch(() => ({ name: 'Default' }))
+  const key = await createApiKey(userId, name || 'Default')
+  return c.json({ key })
+})
+
+memory.delete('/api-keys/:id', async (c) => {
+  const userId = c.get('userId')
+  const id = c.req.param('id')
+  await deleteApiKey(id, userId)
+  return c.json({ ok: true })
 })
 
 export { memory }

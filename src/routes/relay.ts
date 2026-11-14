@@ -87,10 +87,20 @@ async function callClaude(system: string, user: string): Promise<string> {
 
 relay.post('/', async (c) => {
   try {
-    const { userId, userEmail, sourceAgent, targetAgent, message, thread } = await c.req.json()
+    const body = await c.req.json()
+    const { userEmail, sourceAgent, targetAgent, message, thread } = body
+    let userId = body.userId
+
+    // API key in Authorization header takes precedence over body userId
+    const authHeader = c.req.header('Authorization')
+    if (authHeader?.startsWith('Bearer eng_')) {
+      const { verifyApiKey } = await import('../lib/apikeys.js')
+      const keyUserId = await verifyApiKey(authHeader.slice(7))
+      if (keyUserId) userId = keyUserId
+    }
 
     if (!userId || !targetAgent) {
-      return c.json({ error: 'Missing required fields: userId, targetAgent' }, 400)
+      return c.json({ error: 'Missing required fields: userId or Authorization header, targetAgent' }, 400)
     }
 
     const ip = c.req.header('x-forwarded-for') || 'unknown'
