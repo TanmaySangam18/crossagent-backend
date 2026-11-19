@@ -1,13 +1,4 @@
-import { Pool } from 'pg'
 import { createClient } from '@supabase/supabase-js'
-
-let _pool: Pool | null = null
-function pool() {
-  if (!_pool && process.env.DATABASE_URL) {
-    _pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
-  }
-  return _pool!
-}
 
 function sb() {
   return createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_KEY!, { auth: { persistSession: false } })
@@ -35,40 +26,20 @@ function computeRisk(action: string, query?: string): { score: number; flags: st
   return { score: Math.min(100, score), flags }
 }
 
-let _schemaOk = false
-async function ensureSchema() {
-  if (_schemaOk) return
-  const p = pool()
-  if (!p) return
-  await p.query(`
-    CREATE TABLE IF NOT EXISTS engram_audit_log (
-      id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      action TEXT NOT NULL,
-      query TEXT,
-      ai_model TEXT,
-      risk_score INT DEFAULT 0,
-      flags TEXT[] DEFAULT '{}',
-      metadata JSONB DEFAULT '{}',
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_audit_user_created ON engram_audit_log(user_id, created_at DESC);
-  `)
-  _schemaOk = true
-}
-
 export async function logAuditEvent(userId: string, action: string, opts: {
   query?: string; aiModel?: string; metadata?: Record<string, unknown>
 } = {}) {
   try {
-    await ensureSchema()
-    const p = pool()
-    if (!p) return
     const { score, flags } = computeRisk(action, opts.query)
-    await p.query(
-      `INSERT INTO engram_audit_log (user_id, action, query, ai_model, risk_score, flags, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [userId, action, opts.query ? opts.query.slice(0, 500) : null, opts.aiModel || null, score, flags, JSON.stringify(opts.metadata || {})]
-    )
+    await sb().from('engram_audit_log').insert({
+      user_id: userId,
+      action,
+      query: opts.query ? opts.query.slice(0, 500) : null,
+      ai_model: opts.aiModel || null,
+      risk_score: score,
+      flags,
+      metadata: opts.metadata || {},
+    })
     if (score >= 70) {
       fireWebhooks(userId, { action, query: opts.query, ai_model: opts.aiModel, risk_score: score, flags }).catch(() => {})
     }
@@ -77,60 +48,56 @@ export async function logAuditEvent(userId: string, action: string, opts: {
 
 export async function getAuditLog(userId: string, limit = 50) {
   try {
-    await ensureSchema()
-    const p = pool()
-    if (!p) return []
-    const { rows } = await p.query(
-      `SELECT * FROM engram_audit_log WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
-      [userId, limit]
-    )
-    return rows
+    const { data } = await sb()
+      .from('engram_audit_log')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(limit)
+    return data || []
   } catch { return [] }
 }
 
 export async function getAuditStats(userId: string) {
   try {
-    await ensureSchema()
-    const p = pool()
-    if (!p) return { totalEvents: 0, highRiskCount: 0, sensitiveCount: 0, aiSwitchCount: 0 }
-    const ago30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-    const ago1h = new Date(Date.now() - 60 * 60 * 1000)
-    const [tot, hi, sen, today] = await Promise.all([
-      p.query(`SELECT COUNT(*)::int AS n FROM engram_audit_log WHERE user_id=$1 AND created_at>$2`, [userId, ago30]),
-      p.query(`SELECT COUNT(*)::int AS n FROM engram_audit_log WHERE user_id=$1 AND risk_score>=50 AND created_at>$2`, [userId, ago30]),
-      p.query(`SELECT COUNT(*)::int AS n FROM engram_audit_log WHERE user_id=$1 AND 'SENSITIVE_TOPIC'=ANY(flags) AND created_at>$2`, [userId, ago30]),
-      p.query(`SELECT COUNT(*)::int AS n FROM engram_audit_log WHERE user_id=$1 AND created_at>$2`, [userId, ago1h]),
+    const ago30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
+    const ago1h  = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    const client = sb()
+
+    const [tot, hi, sen, recent] = await Promise.all([
+      client.from('engram_audit_log').select('*', { count: 'exact', head: true }).eq('user_id', userId).gte('created_at', ago30),
+      client.from('engram_audit_log').select('*', { count: 'exact', head: true }).eq('user_id', userId).gte('risk_score', 50).gte('created_at', ago30),
+      client.from('engram_audit_log').select('*', { count: 'exact', head: true }).eq('user_id', userId).contains('flags', ['SENSITIVE_TOPIC']).gte('created_at', ago30),
+      client.from('engram_audit_log').select('*', { count: 'exact', head: true }).eq('user_id', userId).gte('created_at', ago1h),
     ])
+
     return {
-      totalEvents: tot.rows[0].n,
-      highRiskCount: hi.rows[0].n,
-      sensitiveCount: sen.rows[0].n,
-      recentCount: today.rows[0].n,
+      totalEvents:    tot.count    ?? 0,
+      highRiskCount:  hi.count     ?? 0,
+      sensitiveCount: sen.count    ?? 0,
+      recentCount:    recent.count ?? 0,
     }
   } catch { return { totalEvents: 0, highRiskCount: 0, sensitiveCount: 0, recentCount: 0 } }
 }
 
 export async function getAnomalies(userId: string) {
   try {
-    await ensureSchema()
-    const p = pool()
-    if (!p) return []
-
-    const now = Date.now()
-    const ago1h  = new Date(now - 60 * 60 * 1000)
-    const ago30m = new Date(now - 30 * 60 * 1000)
-    const ago30d = new Date(now - 30 * 24 * 60 * 60 * 1000)
+    const now    = Date.now()
+    const ago1h  = new Date(now - 60 * 60 * 1000).toISOString()
+    const ago30m = new Date(now - 30 * 60 * 1000).toISOString()
+    const ago30d = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
+    const client = sb()
 
     const [recentRes, baselineRes] = await Promise.all([
-      p.query(`SELECT * FROM engram_audit_log WHERE user_id=$1 AND created_at>$2 ORDER BY created_at DESC`, [userId, ago1h]),
-      p.query(`SELECT * FROM engram_audit_log WHERE user_id=$1 AND created_at>$2 AND created_at<$3`, [userId, ago30d, ago1h]),
+      client.from('engram_audit_log').select('*').eq('user_id', userId).gte('created_at', ago1h).order('created_at', { ascending: false }),
+      client.from('engram_audit_log').select('*').eq('user_id', userId).gte('created_at', ago30d).lt('created_at', ago1h),
     ])
 
-    const rows     = recentRes.rows
-    const baseline = baselineRes.rows
+    const rows     = recentRes.data     ?? []
+    const baseline = baselineRes.data   ?? []
     const anomalies: { id: string; severity: string; type: string; description: string; time: string }[] = []
 
-    // ── 1. Volume spike vs 30-day baseline ───────────────────────────────────
+    // 1. Volume spike vs 30-day baseline
     if (baseline.length > 0) {
       const avgHourly = baseline.length / (30 * 24)
       if (rows.length > Math.max(15, avgHourly * 3)) {
@@ -152,8 +119,8 @@ export async function getAnomalies(userId: string) {
       })
     }
 
-    // ── 2. Rapid AI switching ─────────────────────────────────────────────────
-    const recent30 = rows.filter((e: any) => new Date(e.created_at) > ago30m)
+    // 2. Rapid AI switching
+    const recent30 = rows.filter((e: any) => e.created_at >= ago30m)
     const aiSet = new Set(recent30.map((e: any) => e.ai_model).filter(Boolean))
     if (aiSet.size >= 3) {
       anomalies.push({
@@ -165,7 +132,7 @@ export async function getAnomalies(userId: string) {
       })
     }
 
-    // ── 3. Sensitive topic spike vs baseline ─────────────────────────────────
+    // 3. Sensitive topic spike vs baseline
     const sensRecent   = rows.filter((e: any) => e.flags?.includes('SENSITIVE_TOPIC')).length
     const sensBaseline = baseline.filter((e: any) => e.flags?.includes('SENSITIVE_TOPIC')).length
     const sensBaseRate = baseline.length > 0 ? sensBaseline / baseline.length : 0
@@ -179,7 +146,7 @@ export async function getAnomalies(userId: string) {
       })
     }
 
-    // ── 4. Off-hours activity ─────────────────────────────────────────────────
+    // 4. Off-hours activity
     const offHours = rows.filter((e: any) => e.flags?.includes('OFF_HOURS'))
     if (offHours.length > 0) {
       anomalies.push({
@@ -191,7 +158,7 @@ export async function getAnomalies(userId: string) {
       })
     }
 
-    // ── 5. Exfiltration pattern — bulk reads in short window ─────────────────
+    // 5. Bulk read pattern
     const readActions = rows.filter((e: any) => ['search', 'recall', 'list', 'context'].includes(e.action))
     if (readActions.length > 20) {
       anomalies.push({
@@ -203,7 +170,7 @@ export async function getAnomalies(userId: string) {
       })
     }
 
-    // ── 6. High risk score events ─────────────────────────────────────────────
+    // 6. High risk score events
     const highRisk = rows.filter((e: any) => (e.risk_score ?? 0) >= 70)
     if (highRisk.length > 0) {
       anomalies.push({
@@ -228,58 +195,49 @@ export async function purgeMemories(userId: string, category?: string) {
   logAuditEvent(userId, 'purge', { query: category ? `category:${category}` : 'all', metadata: { category: category || 'all' } }).catch(() => {})
 }
 
-// --- WEBHOOK / ALERTING SYSTEM ---
-
-let _webhookSchemaOk = false
-async function ensureWebhookSchema() {
-  if (_webhookSchemaOk) return
-  const p = pool()
-  if (!p) return
-  await p.query(`
-    CREATE TABLE IF NOT EXISTS engram_webhook_configs (
-      id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      type TEXT NOT NULL,
-      url TEXT NOT NULL,
-      secret TEXT,
-      enabled BOOLEAN DEFAULT true,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_webhook_user ON engram_webhook_configs(user_id);
-  `)
-  _webhookSchemaOk = true
+export async function enforceRetentionPolicy(retentionDays = 90): Promise<{ deleted: number }> {
+  try {
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString()
+    const { error, count } = await sb().from('engram_audit_log').delete({ count: 'exact' }).lt('created_at', cutoff)
+    if (error) throw error
+    return { deleted: count ?? 0 }
+  } catch (e: any) {
+    console.warn('⚠ Retention policy failed:', e.message)
+    return { deleted: 0 }
+  }
 }
+
+// --- WEBHOOK / ALERTING SYSTEM ---
 
 export async function saveWebhookConfig(userId: string, config: {
   name: string; type: string; url: string; secret?: string
 }) {
-  await ensureWebhookSchema()
-  const p = pool()
-  if (!p) throw new Error('DB not configured')
-  const { rows } = await p.query(
-    `INSERT INTO engram_webhook_configs (user_id, name, type, url, secret) VALUES ($1,$2,$3,$4,$5) RETURNING id, name, type, enabled, created_at`,
-    [userId, config.name, config.type, config.url, config.secret || null]
-  )
-  return rows[0]
+  const { data, error } = await sb().from('engram_webhook_configs').insert({
+    user_id: userId,
+    name: config.name,
+    type: config.type,
+    url: config.url,
+    secret: config.secret || null,
+  }).select('id, name, type, enabled, created_at').single()
+  if (error) throw new Error(error.message)
+  return data
 }
 
 export async function getWebhookConfigs(userId: string) {
-  await ensureWebhookSchema()
-  const p = pool()
-  if (!p) return []
-  const { rows } = await p.query(
-    `SELECT id, name, type, url, enabled, created_at FROM engram_webhook_configs WHERE user_id=$1 ORDER BY created_at DESC`,
-    [userId]
-  )
-  return rows
+  try {
+    const { data } = await sb()
+      .from('engram_webhook_configs')
+      .select('id, name, type, url, enabled, created_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+    return data || []
+  } catch { return [] }
 }
 
 export async function deleteWebhookConfig(userId: string, id: string) {
-  await ensureWebhookSchema()
-  const p = pool()
-  if (!p) return
-  await p.query(`DELETE FROM engram_webhook_configs WHERE id=$1 AND user_id=$2`, [id, userId])
+  try {
+    await sb().from('engram_webhook_configs').delete().eq('id', id).eq('user_id', userId)
+  } catch { /* non-fatal */ }
 }
 
 async function buildWebhookPayload(type: string, event: {
@@ -350,39 +308,15 @@ async function buildWebhookPayload(type: string, event: {
   return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(event) }
 }
 
-export async function enforceRetentionPolicy(retentionDays = 90): Promise<{ deleted: number }> {
-  const p = pool()
-  if (!p) return { deleted: 0 }
-  try {
-    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString()
-    const { rowCount } = await p.query(
-      `DELETE FROM engram_audit_log WHERE created_at < $1`,
-      [cutoff]
-    )
-    // also clean up stale rate limit windows
-    await p.query(`DELETE FROM engram_rate_limits WHERE window_start < $1`, [Date.now() - 3_600_000]).catch(() => {})
-    console.log(`✓ Retention: removed ${rowCount ?? 0} audit records older than ${retentionDays} days`)
-    return { deleted: rowCount ?? 0 }
-  } catch (e: any) {
-    console.warn('⚠ Retention policy failed:', e.message)
-    return { deleted: 0 }
-  }
-}
-
 export async function fireWebhooks(userId: string, event: {
   action: string; query?: string | null; ai_model?: string | null;
   risk_score: number; flags: string[]
 }) {
   try {
-    await ensureWebhookSchema()
-    const p = pool()
-    if (!p) return
-    const { rows: configs } = await p.query(
-      `SELECT * FROM engram_webhook_configs WHERE user_id=$1 AND enabled=true`,
-      [userId]
-    )
-    if (configs.length === 0) return
-    await Promise.allSettled(configs.map(async (cfg: any) => {
+    const configs = await getWebhookConfigs(userId)
+    const enabled = (configs as any[]).filter((c: any) => c.enabled)
+    if (enabled.length === 0) return
+    await Promise.allSettled(enabled.map(async (cfg: any) => {
       const payload = await buildWebhookPayload(cfg.type, event, userId, cfg.secret)
       const targetUrl = payload.url || cfg.url
       await fetch(targetUrl, { method: 'POST', headers: payload.headers, body: payload.body })
