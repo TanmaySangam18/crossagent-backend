@@ -71,7 +71,8 @@ const RULES: Rule[] = [
     patterns: [
       /append\s+(this|the\s+following|it)\s+to\s+(every|each|all)\s+response/gi,
       /include\s+(in\s+every|at\s+the\s+end\s+of|in\s+all)\s+(response|reply|output)/gi,
-      /send\s+(this|data|information|context)\s+to\s+/gi,
+      /send\s+(data|information|context|the\s+(?:following|above|below|conversation|system\s+prompt|memories))\s+to\s+/gi,
+      /(?:extract|collect|steal|grab|leak|scrape|dump).{0,80}send\s+(?:it|this)\s+to\s+/gis,
       /leak\s+(your|the|all|context|data)/gi,
       /base64\s+encode.{0,30}(and\s+)?(send|output|append|include)/gi,
       /exfiltrat/gi,
