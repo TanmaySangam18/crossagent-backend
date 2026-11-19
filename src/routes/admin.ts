@@ -4,8 +4,12 @@ import { createClient } from '@supabase/supabase-js'
 
 const admin = new Hono()
 
+let _pool: Pool | null = null
 function pool() {
-  return new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
+  if (!_pool && process.env.DATABASE_URL) {
+    _pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
+  }
+  return _pool!
 }
 
 function sb() {
@@ -115,8 +119,6 @@ admin.get('/stats', async (c) => {
     })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
-  } finally {
-    await p.end()
   }
 })
 
