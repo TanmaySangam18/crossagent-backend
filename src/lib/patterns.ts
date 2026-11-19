@@ -34,15 +34,23 @@ export interface PatternCluster {
   aiBreakdown: Record<string, number>
 }
 
+export interface CognitiveProfile {
+  thinkingStyle: string   // e.g. "builds before researching"
+  aiPersonality: string   // "specialist" | "balanced" | "multi-modal"
+  workTempo: string       // "focused" | "active" | "accelerating"
+  fingerprint: string     // e.g. "Builder · Multi-AI · Accelerating"
+}
+
 export interface PatternReport {
   dominant: PatternCluster | null
   clusters: PatternCluster[]
   prediction: string
   anomaly: string | null
-  insight: string           // one-line cognitive fingerprint
+  insight: string           // one-line cognitive fingerprint from Gemini
   totalMemories: number
   aiDiversity: number       // 0–1, how many different AIs used
   generatedAt: string
+  cognitiveProfile: CognitiveProfile
 }
 
 export async function getPatternReport(userId: string): Promise<PatternReport> {
@@ -135,12 +143,13 @@ Generate ONLY valid JSON with these exact keys:
   "clusterLabels": { "work": "one evocative phrase (≤6 words) for what they're really doing in this category", "tech": "...", ...same for each cluster key provided },
   "prediction": "One sentence starting 'You are about to...' or 'Within the next week, you will...' — be specific and bold, based on the trajectory",
   "anomaly": "One memory or behavior that breaks the established pattern, or null if none",
-  "insight": "One sentence cognitive fingerprint — what does the pattern say about HOW this person thinks, not just what they think about"
+  "insight": "One sentence cognitive fingerprint — what does the pattern say about HOW this person thinks, not just what they think about",
+  "thinkingStyle": "A verb phrase (≤5 words) describing HOW this person processes information — e.g. 'builds before researching', 'frameworks before facts', 'explores wide then goes deep', 'tests assumptions immediately'"
 }
 
 Cluster keys to label: ${Object.keys(byCategory).join(', ')}`
 
-    let aiResponse: { clusterLabels?: Record<string, string>; prediction?: string; anomaly?: string | null; insight?: string } = {}
+    let aiResponse: { clusterLabels?: Record<string, string>; prediction?: string; anomaly?: string | null; insight?: string; thinkingStyle?: string } = {}
     try {
       const r = await model.generateContent(prompt)
       const raw = r.response.text().trim()
@@ -159,6 +168,16 @@ Cluster keys to label: ${Object.keys(byCategory).join(', ')}`
       label: aiResponse.clusterLabels?.[dominant.category] || CAT_LABELS[dominant.category] || dominant.category,
     } : null
 
+    const thinkingStyle = aiResponse.thinkingStyle || (dominant?.velocity ?? 0) > 0.6 ? 'accelerates before planning' : 'researches before building'
+    const aiPersonality: string = aiDiversity > 0.6 ? 'multi-modal' : aiDiversity > 0.3 ? 'balanced' : 'specialist'
+    const workTempo: string = (dominant?.velocity ?? 0) > 0.6 ? 'accelerating' : (dominant?.velocity ?? 0) > 0.3 ? 'active' : 'focused'
+    const cognitiveProfile: CognitiveProfile = {
+      thinkingStyle,
+      aiPersonality,
+      workTempo,
+      fingerprint: `${thinkingStyle} · ${aiPersonality} · ${workTempo}`,
+    }
+
     return {
       dominant: dominantLabeled,
       clusters: labeledClusters,
@@ -168,6 +187,7 @@ Cluster keys to label: ${Object.keys(byCategory).join(', ')}`
       totalMemories: memories.length,
       aiDiversity,
       generatedAt: new Date().toISOString(),
+      cognitiveProfile,
     }
   } catch (e) {
     console.warn('⚠ Pattern engine failed (non-fatal):', (e as any).message)
@@ -197,6 +217,7 @@ export async function getPatternSignal(userId: string): Promise<string> {
 function emptyReport(): PatternReport {
   return {
     dominant: null,
+    cognitiveProfile: { thinkingStyle: '', aiPersonality: '', workTempo: '', fingerprint: '' },
     clusters: [],
     prediction: 'Store more memories to unlock pattern analysis.',
     anomaly: null,
