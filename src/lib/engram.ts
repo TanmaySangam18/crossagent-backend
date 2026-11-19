@@ -6,6 +6,7 @@
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
+import { encrypt, safeDecrypt } from './crypto.js'
 import 'dotenv/config'
 
 // ─── Supabase client ──────────────────────────────────────────────────────────
@@ -147,9 +148,13 @@ export async function addMemory({
         ? new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString()
         : null
 
+      const encryptedContent = process.env.ENGRAM_MASTER_KEY
+        ? encrypt(fact.content, userId)
+        : fact.content
+
       await sb().from('engram_memories').insert({
         user_id: userId,
-        content: fact.content,
+        content: encryptedContent,
         embedding: `[${vec.join(',')}]`,
         mem_type: fact.type,
         category: fact.category || 'other',
@@ -181,7 +186,9 @@ export async function searchMemories(
       p_limit: limit,
     })
     if (error) throw new Error(error.message)
-    return (data ?? []).filter((r: any) => r.score > 0.45)
+    return (data ?? [])
+      .filter((r: any) => r.score > 0.45)
+      .map((r: any) => ({ ...r, content: safeDecrypt(r.content, userId) }))
   } catch (e) {
     console.warn('⚠ Engram searchMemories failed (non-fatal):', (e as any).message)
     return []
@@ -200,7 +207,7 @@ export async function listAllMemories(userId: string) {
       .order('created_at', { ascending: false })
       .limit(100)
     if (error) throw new Error(error.message)
-    return data ?? []
+    return (data ?? []).map((m: any) => ({ ...m, content: safeDecrypt(m.content, userId) }))
   } catch {
     return []
   }
@@ -218,9 +225,10 @@ export async function deleteMemory(userId: string, id: string) {
 export async function updateMemory(userId: string, id: string, content: string) {
   if (!process.env.SUPABASE_URL) return
   const vec = await embed(content)
+  const storedContent = process.env.ENGRAM_MASTER_KEY ? encrypt(content, userId) : content
   await sb()
     .from('engram_memories')
-    .update({ content, embedding: `[${vec.join(',')}]` })
+    .update({ content: storedContent, embedding: `[${vec.join(',')}]` })
     .eq('id', id)
     .eq('user_id', userId)
 }

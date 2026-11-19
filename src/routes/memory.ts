@@ -4,12 +4,21 @@ import { sendReceipt, sendDigestEmail } from '../lib/email.js'
 import { checkAndIncrement } from '../lib/billing.js'
 import { requireAuth, requireAnyAuth } from '../middleware/auth.js'
 import { createApiKey, listApiKeys, deleteApiKey } from '../lib/apikeys.js'
-import { logAuditEvent } from '../lib/audit.js'
+import { logAuditEvent, enforceRetentionPolicy } from '../lib/audit.js'
+import { rateLimitMiddleware } from '../lib/ratelimit.js'
+import { scanForInjection } from '../lib/scanner.js'
 
 type Env = { Variables: { userId: string } }
 const memory = new Hono<Env>()
 
 // ── Cron-only: no user auth ───────────────────────────────────────────────────
+
+memory.post('/retention', async (c) => {
+  if (c.req.header('x-cron-secret') !== process.env.CRON_SECRET) return c.json({ error: 'unauthorized' }, 401)
+  const days = parseInt(c.req.query('days') ?? '90')
+  const result = await enforceRetentionPolicy(days)
+  return c.json({ ok: true, ...result })
+})
 
 memory.post('/digest', async (c) => {
   if (c.req.header('x-cron-secret') !== process.env.CRON_SECRET) return c.json({ error: 'unauthorized' }, 401)
@@ -36,10 +45,25 @@ memory.post('/digest', async (c) => {
   }
 })
 
+// ── Public scan endpoint — rate limited, no auth required ────────────────────
+
+memory.post('/scan', rateLimitMiddleware('default'), async (c) => {
+  try {
+    const body = await c.req.json()
+    const text: string = body?.text ?? body?.content ?? body?.response ?? ''
+    if (!text || typeof text !== 'string') return c.json({ error: 'text required' }, 400)
+    if (text.length > 32000) return c.json({ error: 'text too long (max 32KB)' }, 400)
+    const result = scanForInjection(text)
+    return c.json(result)
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
 // ── Extension store: accepts Clerk JWT ───────────────────────────────────────
 // Called by Chrome extension after every AI response — userId comes from token
 
-memory.post('/store', requireAnyAuth, async (c) => {
+memory.post('/store', requireAnyAuth, rateLimitMiddleware('memory'), async (c) => {
   try {
     const userId = c.get('userId')
     const { userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
@@ -178,7 +202,7 @@ memory.post('/import-url', async (c) => {
   }
 })
 
-memory.post('/ask', async (c) => {
+memory.post('/ask', rateLimitMiddleware('ask'), async (c) => {
   const userId = c.get('userId')
   try {
     const { question } = await c.req.json()

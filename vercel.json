@@ -5,5 +5,9 @@
   ],
   "routes": [
     { "src": "/(.*)", "dest": "/api" }
+  ],
+  "crons": [
+    { "path": "/memory/digest",    "schedule": "0 9 * * 1" },
+    { "path": "/memory/retention", "schedule": "0 2 * * *" }
   ]
 }
