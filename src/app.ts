@@ -10,6 +10,7 @@ import { spaces } from './routes/spaces.js'
 import { patterns } from './routes/patterns.js'
 import { security } from './routes/security.js'
 import { team } from './routes/team.js'
+import { admin } from './routes/admin.js'
 
 const app = new Hono()
 
@@ -40,5 +41,6 @@ app.route('/relay', relay)
 app.route('/memory', memory)
 app.route('/stripe', stripeRoute)
 app.route('/track', track)
+app.route('/admin', admin)
 
 export default app
