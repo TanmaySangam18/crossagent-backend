@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { countMonthlyMemories, listAllMemories, deleteMemory, updateMemory, addManualMemory, importFromUrl, importFromText, searchMemories, askMemory, getProfile, addMemory, getWeeklyDigestData } from '../lib/engram.js'
+import { countMonthlyMemories, listAllMemories, deleteMemory, updateMemory, addManualMemory, importFromUrl, importFromText, searchMemories, askMemory, getProfile, addMemory, getWeeklyDigestData, seedDemoMemories } from '../lib/engram.js'
 import { sendReceipt, sendDigestEmail } from '../lib/email.js'
 import { checkAndIncrement } from '../lib/billing.js'
 import { requireAuth, requireAnyAuth } from '../middleware/auth.js'
@@ -55,6 +55,18 @@ memory.post('/scan', rateLimitMiddleware('default'), async (c) => {
     if (text.length > 32000) return c.json({ error: 'text too long (max 32KB)' }, 400)
     const result = scanForInjection(text)
     return c.json(result)
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// ── Onboarding: seed 5 demo memories for new users ──────────────────────────
+
+memory.post('/seed-demo', requireAuth, async (c) => {
+  try {
+    const userId = c.get('userId')
+    const count = await seedDemoMemories(userId)
+    return c.json({ seeded: count, skipped: count === 0 })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
   }

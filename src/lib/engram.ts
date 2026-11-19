@@ -553,6 +553,38 @@ export async function listMemoriesInSpace(userId: string, spaceId: string) {
   return data ?? []
 }
 
+// ─── Demo seed ────────────────────────────────────────────────────────────────
+
+export async function seedDemoMemories(userId: string): Promise<number> {
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return 0
+  const existing = await listAllMemories(userId)
+  if (existing.length > 0) return 0
+
+  const demos = [
+    { content: 'I prefer TypeScript over JavaScript for all backend projects', mem_type: 'preference', category: 'tech', tgt_agent: 'claude' },
+    { content: 'I learn best from code examples first, then reading documentation', mem_type: 'preference', category: 'learning', tgt_agent: 'gemini' },
+    { content: "I'm building a SaaS product and try to minimize external dependencies", mem_type: 'fact', category: 'projects', tgt_agent: 'chatgpt' },
+    { content: 'I use Tailwind CSS for all UI work — faster than writing custom CSS', mem_type: 'preference', category: 'tech', tgt_agent: 'gemini' },
+    { content: 'I find async code review easier with detailed, descriptive commit messages', mem_type: 'preference', category: 'work', tgt_agent: 'claude' },
+  ]
+
+  for (const demo of demos) {
+    const vec = await embed(demo.content)
+    const storedContent = process.env.ENGRAM_MASTER_KEY ? encrypt(demo.content, userId) : demo.content
+    await sb().from('engram_memories').insert({
+      user_id: userId,
+      content: storedContent,
+      embedding: `[${vec.join(',')}]`,
+      mem_type: demo.mem_type,
+      category: demo.category,
+      src_agent: 'demo',
+      tgt_agent: demo.tgt_agent,
+      expires_at: null,
+    })
+  }
+  return demos.length
+}
+
 // ─── Weekly digest data ───────────────────────────────────────────────────────
 
 export async function getWeeklyDigestData(): Promise<
