@@ -26,7 +26,7 @@ const ALLOWED_ORIGINS = [
 app.use('*', cors({
   origin: (origin) => ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
   allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowHeaders: ['Content-Type', 'Authorization', 'x-cron-secret'],
+  allowHeaders: ['Content-Type', 'Authorization', 'x-cron-secret', 'x-admin-secret'],
 }))
 
 app.get('/', (c) => c.json({ status: 'Crossagent Engram API', version: '1.1.0' }))
