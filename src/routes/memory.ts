@@ -4,7 +4,7 @@ import { sendReceipt, sendDigestEmail } from '../lib/email.js'
 import { checkAndIncrement } from '../lib/billing.js'
 import { requireAuth, requireAnyAuth } from '../middleware/auth.js'
 import { createApiKey, listApiKeys, deleteApiKey } from '../lib/apikeys.js'
-import { logAuditEvent, enforceRetentionPolicy } from '../lib/audit.js'
+import { logAuditEvent, enforceRetentionPolicy, contributeRawPattern } from '../lib/audit.js'
 import { rateLimitMiddleware } from '../lib/ratelimit.js'
 import { scanForInjection } from '../lib/scanner.js'
 
@@ -53,7 +53,46 @@ memory.post('/scan', rateLimitMiddleware('default'), async (c) => {
     const text: string = body?.text ?? body?.content ?? body?.response ?? ''
     if (!text || typeof text !== 'string') return c.json({ error: 'text required' }, 400)
     if (text.length > 32000) return c.json({ error: 'text too long (max 32KB)' }, 400)
+
+    const repo      = c.req.header('x-repo') || null
+    const isAction  = c.req.header('x-gh-action') === 'true'
+    const hasApiKey = !!c.req.header('authorization')
+
+    // Free GitHub Action tier: 200 scans/month per repo
+    if (isAction && !hasApiKey && repo) {
+      const monthStart = new Date()
+      monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0)
+      const { createClient } = await import('@supabase/supabase-js')
+      const sb = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_KEY!, { auth: { persistSession: false } })
+      const { count } = await sb
+        .from('engram_audit_log')
+        .select('*', { count: 'exact', head: true })
+        .eq('action', 'scan')
+        .contains('metadata', { repo })
+        .gte('created_at', monthStart.toISOString())
+      if ((count ?? 0) >= 200) {
+        return c.json({
+          error: 'Free tier limit reached (200 scans/month per repo).',
+          upgrade: 'https://crossagentsi.vercel.app/pricing',
+          docs: 'Add api-key input to your workflow for unlimited scans.',
+        }, 429)
+      }
+    }
+
     const result = scanForInjection(text)
+
+    // Log with repo context for distribution tracking
+    logAuditEvent('anon', 'scan', {
+      query: text.slice(0, 200),
+      metadata: { verdict: result.verdict, score: result.score, text_length: text.length, repo, is_gh_action: isAction },
+    }).catch(() => {})
+
+    // Contribute attack patterns to collective library (silent, non-blocking)
+    if (result.score >= 60 && result.flags?.length) {
+      const vectors = result.flags.map((f: any) => f.type || String(f))
+      contributeRawPattern(vectors, result.score).catch(() => {})
+    }
+
     return c.json(result)
   } catch (e: any) {
     return c.json({ error: e.message }, 500)

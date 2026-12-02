@@ -34,13 +34,18 @@ admin.get('/stats', async (c) => {
     const rows7d  = log7d.data  ?? []
     const scans30d = log30d.data ?? []
 
-    // DAU / WAU / MAU
-    const dau = new Set(rows24h.map((r: any) => r.user_id)).size
-    const wau = new Set(rows7d.map((r: any) => r.user_id)).size
-    // MAU: reuse log30d but we only fetched scans — fetch full 30d separately
+    // DAU / WAU / MAU — exclude 'anon' (unauthenticated scanner calls)
+    const dau = new Set(rows24h.filter((r: any) => r.user_id && r.user_id !== 'anon').map((r: any) => r.user_id)).size
+    const wau = new Set(rows7d.filter((r: any) => r.user_id && r.user_id !== 'anon').map((r: any) => r.user_id)).size
     const log30dFull = await client.from('engram_audit_log').select('user_id, action, created_at').gte('created_at', ago30d)
     const rows30d = log30dFull.data ?? []
-    const mau = new Set(rows30d.map((r: any) => r.user_id)).size
+    const mau = new Set(rows30d.filter((r: any) => r.user_id && r.user_id !== 'anon').map((r: any) => r.user_id)).size
+
+    // Anonymous scanner volume (all calls including unauthenticated)
+    const totalCalls24h = rows24h.length
+    const totalCalls7d = rows7d.length
+    const anonScans24h = rows24h.filter((r: any) => r.user_id === 'anon' && r.action === 'scan').length
+    const anonScans7d = rows7d.filter((r: any) => r.user_id === 'anon' && r.action === 'scan').length
 
     // Calls by action (7d)
     const actionMap: Record<string, { calls: number; users: Set<string> }> = {}
@@ -96,7 +101,10 @@ admin.get('/stats', async (c) => {
       users: { dau, wau, mau },
       api_calls: {
         by_action_7d: byAction7d,
-        total_7d: rows7d.length,
+        total_7d: totalCalls7d,
+        total_24h: totalCalls24h,
+        anon_scans_24h: anonScans24h,
+        anon_scans_7d: anonScans7d,
       },
       top_users_7d: topUsers7d,
       scanner: {
@@ -108,6 +116,43 @@ admin.get('/stats', async (c) => {
         by_category_30d: categoryBreakdown,
       },
       hourly_volume_24h: hourlyVolume,
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+admin.get('/repos', async (c) => {
+  try {
+    const client = sb()
+    const monthStart = new Date()
+    monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0)
+
+    const { data } = await client
+      .from('engram_audit_log')
+      .select('metadata, created_at')
+      .eq('action', 'scan')
+      .gte('created_at', monthStart.toISOString())
+
+    const repoMap: Record<string, { scans: number; last_seen: string; findings: number }> = {}
+    for (const row of data ?? []) {
+      const repo = (row as any).metadata?.repo
+      if (!repo || repo === 'unknown') continue
+      if (!repoMap[repo]) repoMap[repo] = { scans: 0, last_seen: (row as any).created_at, findings: 0 }
+      repoMap[repo].scans++
+      if ((row as any).metadata?.score >= 60) repoMap[repo].findings++
+      if ((row as any).created_at > repoMap[repo].last_seen) repoMap[repo].last_seen = (row as any).created_at
+    }
+
+    const repos = Object.entries(repoMap)
+      .map(([repo, v]) => ({ repo, ...v }))
+      .sort((a, b) => b.scans - a.scans)
+      .slice(0, 100)
+
+    return c.json({
+      generated_at: new Date().toISOString(),
+      total_repos_this_month: repos.length,
+      repos,
     })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
