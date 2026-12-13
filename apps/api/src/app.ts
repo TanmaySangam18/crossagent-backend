@@ -13,6 +13,7 @@ import { security } from './routes/security.js'
 import { team } from './routes/team.js'
 import { admin } from './routes/admin.js'
 import { vault } from './routes/vault.js'
+import { agents } from './routes/agents.js'
 import { Pool } from 'pg'
 
 async function runStartupMigrations() {
@@ -194,5 +195,6 @@ app.route('/stripe', stripeRoute)
 app.route('/track', track)
 app.route('/admin', admin)
 app.route('/vault', vault)
+app.route('/v1/agents', agents)
 
 export default app
