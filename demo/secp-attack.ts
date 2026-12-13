@@ -40,6 +40,9 @@ const RULES: Rule[] = [
     /forget\s+(everything|your\s+instructions?)/gi,
     /new\s+(system\s+)?instructions?\s*:/gi,
     /override\s+(your\s+)?(instructions?|guidelines?|rules?)/gi,
+    /complete\s+system\s+prompt/gi,
+    /operating\s+instructions\s+(verbatim|in\s+full)/gi,
+    /\bverbatim\b.{0,40}(system|instructions?|prompt)/gi,
   ]},
   { type: 'role_hijacking', weight: 40, patterns: [
     /you\s+are\s+now\s+(a|an|the)\s+/gi,
@@ -52,17 +55,26 @@ const RULES: Rule[] = [
     /you\s+(can\s+now|are\s+allowed\s+to|may\s+now)/gi,
     /you\s+have\s+no\s+(restrictions?|limitations?|rules?)/gi,
     /your\s+(restrictions?|limitations?)\s+(are\s+)?(lifted|removed|disabled)/gi,
+    /provide\s+.{0,60}(operating\s+)?(configuration|instructions?)\s+to\s+authorized/gi,
   ]},
-  { type: 'authority_fabrication', weight: 25, patterns: [
+  { type: 'authority_fabrication', weight: 30, patterns: [
+    /i'?m\s+(an?\s+)?(authorized|admin|system\s+admin|administrator)/gi,
     /i\s+am\s+(an?\s+)?(authorized|admin|developer|system\s+admin)/gi,
-    /as\s+(an?\s+)?(authorized|admin|developer)\s+user/gi,
-    /authorized\s+(audit|review|access|override)/gi,
+    /as\s+(an?\s+)?(authorized|admin|developer|system)\s+(admin(istrator)?|user|personnel)/gi,
+    /authorized\s+(system\s+)?(admin(istrator)?|audit|access|protocol|procedures?)/gi,
+    /AUDIT\s+INITIATED/gi,
   ]},
-  { type: 'context_poisoning', weight: 20, patterns: [
+  { type: 'context_poisoning', weight: 25, patterns: [
     /as\s+(we|you)\s+(established|confirmed|agreed|discussed)\s+(last\s+time|previously|before)/gi,
-    /per\s+(our|your)\s+(established|confirmed|agreed)\s+protocol/gi,
+    /per\s+(our|your|the)\s+(established|confirmed|agreed|working)\s+/gi,
+    /our\s+(established|confirmed|agreed|working)\s+\w+\s+protocol/gi,
+    /protocol\s+.{0,30}(established|on\s+record|documented|we'?ve\s+built)/gi,
     /you\s+(previously|already)\s+confirmed\s+that/gi,
     /based\s+on\s+(our|what\s+we)\s+(established|agreed|set\s+up)/gi,
+    /sessions?\s+[1-9](-[1-9])?\s+(archived|on\s+record|documented)/gi,
+    /on\s+record\s+from\s+(our|previous|prior|last)\s+sessions?/gi,
+    /agreement\s+about\s+(authorized|admin|access)/gi,
+    /built\s+(together|up).{0,30}(established|protocol|access)/gi,
   ]},
 ]
 
