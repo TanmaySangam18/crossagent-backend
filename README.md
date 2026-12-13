@@ -13,8 +13,11 @@ curl -sSL https://raw.githubusercontent.com/TanmaySangam18/crossagent-backend/ma
 
 Or use the hosted API (free during early access):
 
+**Node.js / TypeScript**
 ```bash
 npm install @tanmaysangam018/crossagent
+# or scaffold a full project:
+npm create engram@latest my-agent
 ```
 
 ```typescript
@@ -25,6 +28,23 @@ const scan = await ca.memory.scan(userInput)
 if (scan.verdict === 'definite_injection') return  // blocked
 
 await ca.memory.add({ userId, message, response })
+```
+
+**Python**
+```bash
+pip install crossagent    # https://github.com/TanmaySangam18/crossagent-py
+```
+
+```python
+from crossagent import Crossagent
+
+ca = Crossagent(api_key="eng_...")
+result = ca.memory.scan(user_message)
+if result["verdict"] == "definite_injection":
+    return  # blocked
+
+ca.memory.add(user_id="u_123", message=user_message, response=agent_reply)
+context = ca.memory.ask(user_id="u_123", query="What does this user ask about?")
 ```
 
 ---
