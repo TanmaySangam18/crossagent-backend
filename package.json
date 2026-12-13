@@ -12,6 +12,7 @@
     "@clerk/backend": "^1.14.1",
     "@google/generative-ai": "^0.24.1",
     "@hono/node-server": "^1.13.0",
+    "@noble/post-quantum": "^0.7.1",
     "@supabase/supabase-js": "^2.119.0",
     "dotenv": "^16.4.5",
     "hono": "^4.6.0",

@@ -11,6 +11,7 @@ import { patterns } from './routes/patterns.js'
 import { security } from './routes/security.js'
 import { team } from './routes/team.js'
 import { admin } from './routes/admin.js'
+import { vault } from './routes/vault.js'
 import { Pool } from 'pg'
 
 async function runStartupMigrations() {
@@ -59,6 +60,8 @@ app.get('/', async (c) => {
   return c.json({ status: 'Crossagent Engram API', version: '1.1.0' })
 })
 
+app.get('/health', (c) => c.json({ status: 'ok', ts: Date.now() }))
+
 // OAuth 2.0 Authorization Server Metadata (RFC 8414)
 // Required for Claude Desktop, ChatGPT, Cursor auto-discovery
 app.get('/.well-known/oauth-authorization-server', (c) => {
@@ -105,5 +108,6 @@ app.route('/memory', memory)
 app.route('/stripe', stripeRoute)
 app.route('/track', track)
 app.route('/admin', admin)
+app.route('/vault', vault)
 
 export default app

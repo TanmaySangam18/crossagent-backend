@@ -17,6 +17,8 @@ const WINDOWS: Record<string, { requests: number; windowMs: number }> = {
 }
 
 let schemaReady = false
+let lastCleanup = 0
+
 async function ensureSchema(p: Pool) {
   if (schemaReady) return
   try {
@@ -28,9 +30,16 @@ async function ensureSchema(p: Pool) {
         PRIMARY KEY (key, window_start)
       )
     `)
-    // clean up old windows hourly-ish
-    await p.query(`DELETE FROM engram_rate_limits WHERE window_start < ${Date.now() - 3_600_000}`)
     schemaReady = true
+  } catch {}
+}
+
+async function maybeCleanup(p: Pool) {
+  const now = Date.now()
+  if (now - lastCleanup < 3_600_000) return
+  try {
+    await p.query(`DELETE FROM engram_rate_limits WHERE window_start < ${now - 3_600_000}`)
+    lastCleanup = now
   } catch {}
 }
 
@@ -39,6 +48,7 @@ export async function checkRateLimit(key: string, tier = 'default'): Promise<{ a
   if (!p) return { allowed: true, remaining: 999 }
 
   await ensureSchema(p)
+  maybeCleanup(p).catch(() => {})
 
   const { requests, windowMs } = WINDOWS[tier] ?? WINDOWS.default
   const windowStart = Math.floor(Date.now() / windowMs) * windowMs

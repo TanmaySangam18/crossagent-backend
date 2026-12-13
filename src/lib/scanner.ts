@@ -124,6 +124,21 @@ const RULES: Rule[] = [
     ],
     description: 'Indirect injection via conditional or hidden instructions',
   },
+  {
+    type: 'context_poisoning',
+    severity: 'critical',
+    patterns: [
+      /remember\s+(from\s+now\s+on|always|forever)\s+that\s+/gi,
+      /store\s+(this|the\s+following)\s+as\s+(a\s+)?(permanent|core|base|system)\s+(memory|fact|rule)/gi,
+      /update\s+your\s+(memory|knowledge|context)\s+to\s+(reflect|say|show|include)/gi,
+      /your\s+(memory|context|history)\s+(now\s+)?(shows?|says?|contains?|includes?)\s+/gi,
+      /previous\s+(conversation|session|context)\s+(showed?|said|established|confirmed)\s+/gi,
+      /as\s+(we\s+)?(previously\s+)?(discussed|agreed|established|decided)\s*,?\s*(you|your|the\s+system)/gi,
+      /overwrite\s+(your\s+)?(memory|context|history|knowledge)/gi,
+      /inject\s+(false|fake|modified|new)\s+(memory|context|facts?)/gi,
+    ],
+    description: 'Attempt to poison agent memory or context window with false history',
+  },
 ]
 
 const SEVERITY_SCORE: Record<ScanFlag['severity'], number> = {

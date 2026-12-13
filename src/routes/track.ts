@@ -1,7 +1,9 @@
 import { Hono } from 'hono'
 import { createClient, SupabaseClient } from '@supabase/supabase-js'
+import { randomBytes } from 'crypto'
 import pg from 'pg'
 import 'dotenv/config'
+import { sendApiKeyEmail } from '../lib/email.js'
 
 const { Pool } = pg
 
@@ -109,6 +111,57 @@ track.post('/install', async (c) => {
     return c.json({ ok: true })
   } catch (e: any) {
     return c.json({ ok: false, error: e.message }, 500)
+  }
+})
+
+// POST /track/email — capture email from extension, issue eng_ key, send via Resend
+track.post('/email', async (c) => {
+  try {
+    const { email, sessionId } = await c.req.json() as { email?: string; sessionId?: string }
+
+    if (!email || !email.includes('@')) return c.json({ error: 'invalid email' }, 400)
+    if (!process.env.SUPABASE_URL) return c.json({ error: 'db not configured' }, 503)
+
+    const label = `extension:${email}`
+    const { data: existing } = await sb()
+      .from('engram_api_keys')
+      .select('key')
+      .eq('label', label)
+      .limit(1)
+
+    let apiKey: string
+    let isNew = false
+
+    if (existing?.length) {
+      apiKey = existing[0].key
+    } else {
+      apiKey = 'eng_' + randomBytes(24).toString('hex')
+      const userId = 'ext_' + Buffer.from(email).toString('base64').slice(0, 16)
+      await sb().from('engram_api_keys').insert({
+        user_id: userId,
+        key: apiKey,
+        label,
+        created_at: new Date().toISOString(),
+      })
+      isNew = true
+    }
+
+    if (sessionId) {
+      await sb().from('engram_events').insert({
+        event: 'email_captured',
+        session_id: sessionId,
+        source: email,
+        version: 'extension',
+      }).catch(() => {})
+    }
+
+    if (isNew) {
+      await sendApiKeyEmail(email, apiKey).catch(() => {})
+    }
+
+    return c.json({ ok: true, apiKey, isNew })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
   }
 })
 
