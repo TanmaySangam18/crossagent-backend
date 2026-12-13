@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "engram-ai"
+version = "0.1.0"
+description = "ENGRAM — formally verified AI memory with machine-proved security guarantees against capability elevation"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Tanmay Sangam", email = "sangam.d@northeastern.edu" }]
+keywords = ["ai", "memory", "agent", "security", "llm", "prompt-injection", "formal-verification"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.25"]
+
+[project.optional-dependencies]
+async = ["httpx>=0.25"]
+
+[project.urls]
+Homepage = "https://crossagentsi.vercel.app"
+Repository = "https://github.com/TanmaySangam18/crossagent-backend"
+Documentation = "https://crossagentsi.vercel.app/docs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["engram"]

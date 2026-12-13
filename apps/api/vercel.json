@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "builds": [
+    { "src": "api/index.ts", "use": "@vercel/node" }
+  ],
+  "routes": [
+    { "src": "/(.*)", "dest": "/api" }
+  ],
+  "crons": [
+    { "path": "/memory/digest",    "schedule": "0 9 * * 1" },
+    { "path": "/memory/retention", "schedule": "0 2 * * *" }
+  ]
+}

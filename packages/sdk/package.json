@@ -1,0 +1,52 @@
+{
+  "name": "@tanmaysangam018/crossagent",
+  "version": "0.5.2",
+  "description": "ENGRAM SDK \u2014 formally verified memory security for AI agents. Prompt injection scanner, tool definition scanning (MCP/OpenAI), cross-session drift detection, causal attribution, PQC receipt chain.",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "type": "module",
+  "bin": {
+    "crossagent": "bin/crossagent.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc --skipLibCheck --outDir dist --declaration",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "ai",
+    "memory",
+    "llm",
+    "crossagent",
+    "multi-model",
+    "mcp",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "security",
+    "prompt-injection",
+    "behavioral-drift",
+    "agent-safety"
+  ],
+  "author": "Tanmay Sangam",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TanmaySangam18/crossagent-backend.git"
+  },
+  "devDependencies": {
+    "tsup": "^9.0.0",
+    "typescript": "^5.0.0"
+  }
+}
