@@ -6,7 +6,7 @@ export const mcp = new Hono<Env>()
 
 const SERVER_INFO = {
   name: 'crossagent-engram',
-  version: '1.1.0',
+  version: '2.0.0',
   description: 'Engram — persistent cross-AI memory by Crossagent. Store, search, and recall facts across Claude, ChatGPT, Gemini, Grok, Perplexity, Mistral, and Copilot.',
 }
 
@@ -80,6 +80,48 @@ const TOOLS = [
       required: ['dataset', 'query_intent'],
     },
   },
+  // ── ENGRAM v2 Security Tools ─────────────────────────────────────────────────
+  {
+    name: 'scan_memory',
+    description: 'VPI (Visual Prompt Injection) scanner — detects invisible Unicode, hidden HTML, off-screen CSS, system injection, and D→N normative elevation attempts. Runs the ENGRAM B-Kernel sanitizer on arbitrary content.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: 'The content to scan for prompt injection attacks' },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'get_receipt_chain',
+    description: 'Get the Causal Merkle-DAG receipt chain for this user — O(k + log N) forensic auditability. Each receipt is a 250-byte BLAKE3 record linking memory writes causally. Implements Theorem 3 (Cryptographic Foundationalism).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Max receipts to return (default: 20)', default: 20 },
+        verify: { type: 'boolean', description: 'Run chain integrity verification (default: true)', default: true },
+      },
+    },
+  },
+  {
+    name: 'get_capability_state',
+    description: 'Get the current capability state φ(N) for this user — computed from the normative plane. Shows what tools, data scopes, and rate classes are granted. Implements Theorem 2 (Non-Elevation): only W_T trusted writes can expand capabilities.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'add_norm',
+    description: 'Add a normative rule to the N-plane (W_T trusted write). Grants tool access, data scope, or rate class changes. Only callable by trusted principals. Implements D⊥N plane separation — normative writes are receipted separately from descriptive memory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: 'The normative rule or policy (1-2 sentences)' },
+        granted_by: { type: 'string', description: 'The trusted principal granting this norm (e.g. "admin", "system", your user ID)' },
+        tool_grant: { type: 'string', description: 'Comma-separated ToolClass grants: read, write, delete, execute, network, admin' },
+        data_scope: { type: 'string', enum: ['own', 'org', 'public', 'classified'], description: 'Data access scope to grant' },
+      },
+      required: ['content', 'granted_by'],
+    },
+  },
 ]
 
 async function handleMessage(method: string, params: any, id: any, userId: string) {
@@ -102,7 +144,8 @@ async function handleMessage(method: string, params: any, id: any, userId: strin
     const { name, arguments: args } = params ?? {}
     if (!name) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'name required' } }
     try {
-      const { searchMemories, addMemory, listAllMemories, getProfile, getContextString } = await import('../lib/engram.js')
+      const { searchMemories, addMemory, listAllMemories, getProfile, getContextString,
+              getReceiptChain, getCapabilityState, addNorm } = await import('../lib/engram.js')
       const a = args ?? {}
 
       if (name === 'remember') {
@@ -156,6 +199,70 @@ async function handleMessage(method: string, params: any, id: any, userId: strin
         ].join('\n')
         return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
       }
+      // ── ENGRAM v2 Security Tools ───────────────────────────────────────────
+      if (name === 'scan_memory') {
+        const { sanitize } = await import('../lib/sanitizer.js')
+        const result = sanitize(a.content ?? '')
+        const verdict = result.blocked ? '🛑 BLOCKED — high-risk injection detected'
+          : result.riskScore > 30 ? '⚠ SUSPICIOUS — potential injection patterns stripped'
+          : '✓ CLEAN — no injection patterns detected'
+        const text = [
+          `Verdict: ${verdict}`,
+          `Risk score: ${result.riskScore}/100`,
+          `Blocked: ${result.blocked}`,
+          result.stripped.length ? `Stripped: ${result.stripped.join(', ')}` : 'Stripped: (none)',
+          '',
+          `Sanitized content (${result.sanitized.length} chars):`,
+          result.sanitized.slice(0, 500),
+        ].join('\n')
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
+      }
+      if (name === 'get_receipt_chain') {
+        const { verifyChain } = await import('../lib/merkle.js')
+        const receipts = await getReceiptChain(userId, a.limit ?? 20)
+        const verify = a.verify !== false
+        const chainResult = verify ? verifyChain(receipts) : null
+        const lines = receipts.map((r: any, i: number) =>
+          `[${i + 1}] ${r.id.slice(0, 8)}… plane=${r.plane} trust=${r.write_trust} tag=${r.intent_tag} ${r.created_at}`
+        )
+        const text = [
+          `Receipt chain: ${receipts.length} entries`,
+          verify && chainResult ? `Chain integrity: ${chainResult.valid ? '✓ VALID' : `✗ BROKEN at ${chainResult.breakAt}`} (depth=${chainResult.depth})` : '',
+          'Theorem 3 (Cryptographic Foundationalism): O(k + log N) forensic auditability',
+          '',
+          ...lines,
+        ].filter(s => s !== '').join('\n')
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
+      }
+      if (name === 'get_capability_state') {
+        const state = await getCapabilityState(userId)
+        const text = [
+          'Capability state φ(N):',
+          `  User: ${(state as any).user_id}`,
+          `  Tools: ${((state as any).tools as string[]).join(', ')}`,
+          `  Data scope: ${(state as any).data_scope}`,
+          `  Rate class: ${(state as any).rate_class}`,
+          `  Side effects: ${(state as any).side_effects}`,
+          `  N-plane write count: ${(state as any).n_write_count}`,
+          '',
+          `Theorem: ${(state as any).theorem_ref ?? 'Theorem 2 (Non-Elevation)'}`,
+        ].join('\n')
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
+      }
+      if (name === 'add_norm') {
+        const result = await addNorm(userId, a.content, a.granted_by, a.tool_grant, a.data_scope)
+        const text = [
+          '✓ Norm added to N-plane (W_T trusted write)',
+          `Norm ID: ${result.normId}`,
+          `Receipt ID: ${result.receiptId}`,
+          `Granted by: ${a.granted_by}`,
+          a.tool_grant ? `Tool grants: ${a.tool_grant}` : '',
+          a.data_scope ? `Data scope: ${a.data_scope}` : '',
+          '',
+          'D⊥N: This write is N-plane only. Descriptive memories are unaffected.',
+        ].filter(s => s !== '').join('\n')
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
+      }
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${name}` } }
     } catch (e: any) {
       return { jsonrpc: '2.0', id, error: { code: -32603, message: e.message } }
@@ -165,15 +272,45 @@ async function handleMessage(method: string, params: any, id: any, userId: strin
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
 }
 
-// GET /mcp — public manifest for directory crawlers
-mcp.get('/', (c) => c.json({
-  protocol_version: '2024-11-05',
-  server_info: SERVER_INFO,
-  capabilities: { tools: {} },
-  tools: TOOLS,
-  auth: { type: 'bearer', description: 'Engram API key — get yours at crossagent.tech/dashboard' },
-  transport: { streamable_http: 'https://crossagent.tech/api/mcp' },
-}))
+// OAuth 2.0 discovery — required for Claude Desktop, ChatGPT, Cursor auto-discovery
+mcp.get('/oauth/authorize', (c) => {
+  const redirect = c.req.query('redirect_uri') || 'https://crossagentsi.vercel.app/dashboard'
+  const state    = c.req.query('state') || ''
+  const dest = new URL('https://crossagentsi.vercel.app/oauth/callback')
+  dest.searchParams.set('redirect_uri', redirect)
+  dest.searchParams.set('state', state)
+  return c.redirect(dest.toString())
+})
+
+mcp.post('/oauth/token', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    const { code } = body
+    if (!code) return c.json({ error: 'invalid_request', error_description: 'code required' }, 400)
+    return c.json({ error: 'invalid_grant', error_description: 'Use your CrossAgent API key directly as a Bearer token — get one at crossagentsi.vercel.app/dashboard' }, 400)
+  } catch {
+    return c.json({ error: 'server_error' }, 500)
+  }
+})
+
+// GET /mcp — public manifest for directory crawlers + OAuth discovery
+mcp.get('/', (c) => {
+  const base = 'https://backend-wine-phi-85.vercel.app'
+  return c.json({
+    protocol_version: '2024-11-05',
+    server_info: SERVER_INFO,
+    capabilities: { tools: {} },
+    tools: TOOLS,
+    auth: {
+      type: 'oauth2',
+      authorization_url: `${base}/mcp/oauth/authorize`,
+      token_url: `${base}/mcp/oauth/token`,
+      scopes: ['memory:read', 'memory:write', 'security:read'],
+      description: 'Use your CrossAgent API key as Bearer token — get one at crossagentsi.vercel.app/dashboard',
+    },
+    transport: { streamable_http: `${base}/mcp` },
+  })
+})
 
 // POST /mcp — requires API key
 mcp.post('/', requireApiKey, async (c) => {

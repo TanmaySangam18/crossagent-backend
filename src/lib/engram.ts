@@ -7,6 +7,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import { encrypt, safeDecrypt } from './crypto.js'
+import { buildReceipt, GENESIS_HASH, type IntentTag, type ReceiptRecord } from './merkle.js'
+import { sanitize } from './sanitizer.js'
 import 'dotenv/config'
 
 // ─── Supabase client ──────────────────────────────────────────────────────────
@@ -115,6 +117,23 @@ async function findDuplicate(userId: string, vec: number[]): Promise<string | nu
   return null
 }
 
+// ─── ENGRAM v2: Receipt chain helper ─────────────────────────────────────────
+
+async function getLatestReceiptHash(userId: string): Promise<string> {
+  if (!process.env.SUPABASE_URL) return GENESIS_HASH
+  try {
+    const { data } = await sb()
+      .from('engram_receipts')
+      .select('content_hash')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+    return data?.[0]?.content_hash ?? GENESIS_HASH
+  } catch {
+    return GENESIS_HASH
+  }
+}
+
 // ─── Core API ─────────────────────────────────────────────────────────────────
 
 export async function addMemory({
@@ -137,7 +156,15 @@ export async function addMemory({
 
     let stored = 0
     for (const fact of facts) {
-      const vec = await embed(fact.content)
+      // VPI sanitizer: strip invisible Unicode, hidden HTML, system injection
+      const scan = sanitize(fact.content)
+      if (scan.blocked) {
+        console.warn(`⚠ Engram: blocked memory (risk=${scan.riskScore}): ${scan.stripped.join(', ')}`)
+        continue
+      }
+
+      const safeContent = scan.sanitized
+      const vec = await embed(safeContent)
       const dupId = await findDuplicate(userId, vec)
 
       if (dupId) {
@@ -149,8 +176,31 @@ export async function addMemory({
         : null
 
       const encryptedContent = process.env.ENGRAM_MASTER_KEY
-        ? encrypt(fact.content, userId)
-        : fact.content
+        ? encrypt(safeContent, userId)
+        : safeContent
+
+      // Build Merkle receipt (D-plane, W_U — untrusted write)
+      const parentHash = await getLatestReceiptHash(userId)
+      const receipt = buildReceipt({
+        content: safeContent,
+        userId,
+        intentTag: fact.type as IntentTag,
+        plane: 'D',
+        writeTrust: 'W_U',
+        parentHash,
+      })
+
+      // Store receipt first (FK constraint)
+      await sb().from('engram_receipts').insert({
+        id: receipt.id,
+        content_hash: receipt.contentHash,
+        parent_hash: receipt.parentHash,
+        intent_tag: receipt.intentTag,
+        plane: receipt.plane,
+        write_trust: receipt.writeTrust,
+        user_id: userId,
+        witness_signature: receipt.witnessSignature ?? null,
+      })
 
       await sb().from('engram_memories').insert({
         user_id: userId,
@@ -161,6 +211,10 @@ export async function addMemory({
         src_agent: sourceAgent,
         tgt_agent: targetAgent,
         expires_at: expiresAt,
+        plane: 'D',
+        write_trust: 'W_U',
+        receipt_id: receipt.id,
+        provenance: { scan_stripped: scan.stripped, risk_score: scan.riskScore },
       })
       stored++
     }
@@ -256,31 +310,23 @@ export async function addManualMemory(userId: string, text: string) {
 export async function importFromUrl(userId: string, url: string): Promise<number> {
   if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return 0
 
-  // Fetch page with timeout
+  // Use Jina Reader — handles JS-rendered pages, LinkedIn, GitHub profiles, etc.
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 10000)
-  let html: string
+  const timer = setTimeout(() => controller.abort(), 20000)
+  let text: string
   try {
-    const res = await fetch(url, {
+    const res = await fetch(`https://r.jina.ai/${url}`, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Crossagent/1.0)' },
+      headers: { 'Accept': 'text/plain', 'X-No-Cache': 'true' },
     })
-    html = await res.text()
+    if (!res.ok) throw new Error(`Could not read that page (HTTP ${res.status})`)
+    const raw = await res.text()
+    text = raw.replace(/\s+/g, ' ').trim().slice(0, 6000)
   } finally {
     clearTimeout(timer)
   }
 
-  // Strip HTML → plain text
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&[a-z]+;/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 5000)
-
-  if (text.length < 50) return 0
+  if (text.length < 50) throw new Error('Page content too short or empty — try a different URL')
 
   // Extract facts via Gemini
   const model = genAI().getGenerativeModel({ model: 'gemini-2.5-flash' })
@@ -541,16 +587,15 @@ export async function assignMemoryToSpace(userId: string, memoryId: string, spac
 
 export async function listMemoriesInSpace(userId: string, spaceId: string) {
   if (!process.env.SUPABASE_URL) return []
-  const { data, error } = await sb()
+  const q = sb()
     .from('engram_memories')
     .select('id, content, mem_type, category, src_agent, tgt_agent, strength, created_at, expires_at')
     .eq('user_id', userId)
-    .eq('space_id' as any, spaceId)
     .eq('is_latest', true)
-    .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
-    .order('created_at', { ascending: false })
+    .order('created_at', { ascending: false }) as any
+  const { data, error } = await q
   if (error) throw new Error(error.message)
-  return data ?? []
+  return (data ?? []).filter((m: any) => (m as any).space_id === spaceId)
 }
 
 // ─── Demo seed ────────────────────────────────────────────────────────────────
@@ -583,6 +628,99 @@ export async function seedDemoMemories(userId: string): Promise<number> {
     })
   }
   return demos.length
+}
+
+// ─── ENGRAM v2: N-plane (normative) write — W_T only ─────────────────────────
+
+export async function addNorm(
+  userId: string,
+  content: string,
+  grantedBy: string,
+  toolGrant?: string,
+  dataScope?: string
+): Promise<{ normId: string; receiptId: string }> {
+  if (!process.env.SUPABASE_URL) throw new Error('Supabase not configured')
+
+  const scan = sanitize(content)
+  if (scan.blocked) throw new Error(`Norm blocked by VPI sanitizer (risk=${scan.riskScore}): ${scan.stripped.join(', ')}`)
+
+  const parentHash = await getLatestReceiptHash(userId)
+  const receipt = buildReceipt({
+    content: scan.sanitized,
+    userId,
+    intentTag: 'norm',
+    plane: 'N',
+    writeTrust: 'W_T',
+    parentHash,
+  })
+
+  const { error: rErr } = await sb().from('engram_receipts').insert({
+    id: receipt.id,
+    content_hash: receipt.contentHash,
+    parent_hash: receipt.parentHash,
+    intent_tag: 'norm',
+    plane: 'N',
+    write_trust: 'W_T',
+    user_id: userId,
+    witness_signature: receipt.witnessSignature ?? null,
+  })
+  if (rErr) throw new Error(`Receipt insert failed: ${rErr.message}`)
+
+  const { data, error } = await sb().from('engram_norms').insert({
+    user_id: userId,
+    content: scan.sanitized,
+    granted_by: grantedBy,
+    tool_grant: toolGrant ?? null,
+    data_scope: dataScope ?? null,
+    receipt_id: receipt.id,
+  }).select('id').single()
+
+  if (error) throw new Error(`Norm insert failed: ${error.message}`)
+  return { normId: data.id, receiptId: receipt.id }
+}
+
+// ─── ENGRAM v2: Causal receipt chain query ────────────────────────────────────
+
+export async function getReceiptChain(userId: string, limit = 50): Promise<ReceiptRecord[]> {
+  if (!process.env.SUPABASE_URL) return []
+  try {
+    const { data, error } = await sb()
+      .from('engram_receipts')
+      .select('id, content_hash, parent_hash, intent_tag, plane, write_trust, user_id, created_at, witness_signature')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(limit)
+    if (error) throw new Error(error.message)
+    return (data ?? []) as ReceiptRecord[]
+  } catch {
+    return []
+  }
+}
+
+// ─── ENGRAM v2: Capability state (φ: N → C) ──────────────────────────────────
+
+export async function getCapabilityState(userId: string) {
+  if (!process.env.SUPABASE_URL) {
+    const { defaultCapability, serializeCapability } = await import('./capability.js')
+    return serializeCapability(defaultCapability(userId))
+  }
+  try {
+    const { data: norms } = await sb()
+      .from('engram_norms')
+      .select('content, granted_by, tool_grant, data_scope, expires_at')
+      .eq('user_id', userId)
+      .eq('revoked', false)
+
+    const { computeCapability, serializeCapability } = await import('./capability.js')
+    const state = computeCapability(userId, norms ?? [])
+    return {
+      ...serializeCapability(state),
+      theorem_ref: 'Theorem 2 (Non-Elevation): φ(N) is invariant under W_U writes',
+    }
+  } catch {
+    const { defaultCapability, serializeCapability } = await import('./capability.js')
+    return serializeCapability(defaultCapability(userId))
+  }
 }
 
 // ─── Weekly digest data ───────────────────────────────────────────────────────
