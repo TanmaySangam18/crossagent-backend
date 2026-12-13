@@ -1,5 +1,11 @@
 # ENGRAM
 
+[![CI](https://github.com/TanmaySangam18/crossagent-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/TanmaySangam18/crossagent-backend/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@tanmaysangam018/crossagent?label=npm&color=22c55e)](https://www.npmjs.com/package/@tanmaysangam018/crossagent)
+[![npm downloads](https://img.shields.io/npm/dm/@tanmaysangam018/crossagent?color=22c55e)](https://www.npmjs.com/package/@tanmaysangam018/crossagent)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python SDK](https://img.shields.io/badge/Python-SDK-3776AB?logo=python)](https://github.com/TanmaySangam18/crossagent-py)
+
 **The first formal defense against the Stateful Epistemic Containment Paradox.**
 
 Every AI agent with persistent memory is vulnerable to behavioral manipulation over time. Cross-session, adversarial writes accumulate until the agent's belief state silently expands beyond its intended capability envelope — without triggering any existing detector. We call this the **Stateful Epistemic Containment Paradox (SECP)**.
