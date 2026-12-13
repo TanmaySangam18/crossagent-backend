@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { scanTools, type ToolDef } from './lib/toolscanner.js'
+import { scanToolDefinition } from './lib/scanner.js'
 import { relay } from './routes/relay.js'
 import { memory } from './routes/memory.js'
 import { stripeRoute } from './routes/stripe.js'
@@ -100,16 +100,26 @@ app.post('/telemetry/init', async (c) => {
 
 // ── PUBLIC SECURITY ENDPOINTS (no auth) ─────────────────────────────────────
 
-// POST /security/scan-tools — scan MCP/OpenAI tool definitions for injected instructions
+// POST /security/scan-tools — scan MCP/OpenAI tool definitions for injected instructions (public)
 app.post('/security/scan-tools', async (c) => {
   try {
     const body = await c.req.json()
-    const tools: ToolDef[] = Array.isArray(body) ? body : body.tools
-    if (!Array.isArray(tools) || tools.length === 0) {
+    const rawTools: unknown[] = Array.isArray(body) ? body : (body.tools ?? [])
+    if (!Array.isArray(rawTools) || rawTools.length === 0) {
       return c.json({ error: 'body must be an array of tool definitions or { tools: [...] }' }, 400)
     }
-    if (tools.length > 200) return c.json({ error: 'max 200 tools per request' }, 400)
-    return c.json(scanTools(tools))
+    if (rawTools.length > 200) return c.json({ error: 'max 200 tools per request' }, 400)
+
+    const results = rawTools.map(t => typeof t === 'object' && t ? scanToolDefinition(t as Parameters<typeof scanToolDefinition>[0]) : null).filter(Boolean)
+    const flagged  = results.filter(r => r!.verdict !== 'clean').length
+    const maxScore = results.reduce((m, r) => Math.max(m, r!.overall_score), 0)
+
+    let overall_verdict: 'clean' | 'suspicious' | 'likely_injection' | 'definite_injection' = 'clean'
+    if (maxScore >= 50) overall_verdict = 'definite_injection'
+    else if (maxScore >= 20) overall_verdict = 'likely_injection'
+    else if (maxScore > 0) overall_verdict = 'suspicious'
+
+    return c.json({ scanned: results.length, flagged, overall_verdict, max_risk_score: maxScore, tools: results, scanned_at: new Date().toISOString() })
   } catch (e: any) {
     return c.json({ error: e.message }, 400)
   }
