@@ -147,12 +147,14 @@ track.post('/email', async (c) => {
     }
 
     if (sessionId) {
-      await sb().from('engram_events').insert({
-        event: 'email_captured',
-        session_id: sessionId,
-        source: email,
-        version: 'extension',
-      }).catch(() => {})
+      try {
+        await sb().from('engram_events').insert({
+          event: 'email_captured',
+          session_id: sessionId,
+          source: email,
+          version: 'extension',
+        })
+      } catch {}
     }
 
     if (isNew) {
