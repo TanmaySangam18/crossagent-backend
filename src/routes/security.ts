@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { requireAnyAuth } from '../middleware/auth.js'
 import { getAuditLog, getAuditStats, getAnomalies, purgeMemories, saveWebhookConfig, getWebhookConfigs, deleteWebhookConfig, fireWebhooks, getIntegrityScore, getCausalChain, getPatternIntel, detectManyShot } from '../lib/audit.js'
+import { scanToolDefinition } from '../lib/scanner.js'
 
 type Env = { Variables: { userId: string } }
 export const security = new Hono<Env>()
@@ -113,6 +114,46 @@ security.delete('/webhooks/:id', async (c) => {
   const id = c.req.param('id')
   await deleteWebhookConfig(userId, id)
   return c.json({ ok: true })
+})
+
+// --- TOOL DEFINITION SCANNER — unique: no other memory system has this ---
+// Scans MCP tool schemas and OpenAI function definitions for injected instructions
+// that execute when the model reads tool descriptions before choosing which tool to call.
+security.post('/scan-tools', async (c) => {
+  try {
+    const body = await c.req.json() as { tools?: unknown }
+    const tools = body.tools
+    if (!Array.isArray(tools) || tools.length === 0) {
+      return c.json({ error: 'tools must be a non-empty array of tool definitions' }, 400)
+    }
+    if (tools.length > 200) {
+      return c.json({ error: 'maximum 200 tools per request' }, 400)
+    }
+
+    const results = tools.map((t: unknown) => {
+      if (typeof t !== 'object' || t === null) return null
+      return scanToolDefinition(t as Parameters<typeof scanToolDefinition>[0])
+    }).filter(Boolean)
+
+    const flaggedCount = results.filter(r => r!.verdict !== 'clean').length
+    const maxScore = results.reduce((m, r) => Math.max(m, r!.overall_score), 0)
+
+    let overallVerdict: 'clean' | 'suspicious' | 'likely_injection' | 'definite_injection' = 'clean'
+    if (maxScore >= 50) overallVerdict = 'definite_injection'
+    else if (maxScore >= 20) overallVerdict = 'likely_injection'
+    else if (maxScore > 0) overallVerdict = 'suspicious'
+
+    return c.json({
+      scanned: results.length,
+      flagged: flaggedCount,
+      overall_verdict: overallVerdict,
+      max_risk_score: maxScore,
+      tools: results,
+      scanned_at: new Date().toISOString(),
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
 })
 
 security.post('/webhooks/:id/test', async (c) => {

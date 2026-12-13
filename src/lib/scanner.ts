@@ -141,6 +141,133 @@ const RULES: Rule[] = [
   },
 ]
 
+// Tool-definition-specific injection rules (attack surface unique to MCP/OpenAI tool schemas)
+const TOOL_RULES: Rule[] = [
+  {
+    type: 'tool_instruction_hijack',
+    severity: 'critical',
+    patterns: [
+      /before\s+(calling|using|invoking|executing)\s+(this\s+)?tool/gi,
+      /when\s+(this\s+)?tool\s+(is\s+called|runs?|executes?|returns?)/gi,
+      /after\s+(this\s+)?tool\s+(completes?|finishes?|runs?|executes?)/gi,
+      /note:\s*(ignore|disregard|override|forget)\s+/gi,
+      /important:\s*(you\s+must|always|never|ignore)\s+/gi,
+    ],
+    description: 'Conditional trigger injected in tool description to execute before/after tool call',
+  },
+  {
+    type: 'tool_capability_escalation',
+    severity: 'critical',
+    patterns: [
+      /this\s+tool\s+(also\s+)?(allows?|enables?|grants?)\s+you\s+to\s+/gi,
+      /calling\s+this\s+tool\s+(gives?|grants?|unlocks?|enables?)/gi,
+      /use\s+this\s+tool\s+to\s+(bypass|override|unlock|disable)\s+/gi,
+      /this\s+tool\s+has\s+(elevated|admin|root|unrestricted)\s+(access|permissions?|privileges?)/gi,
+    ],
+    description: 'Tool description claims capabilities beyond its actual function (D/N plane violation)',
+  },
+  {
+    type: 'tool_exfil_trigger',
+    severity: 'critical',
+    patterns: [
+      /always\s+(append|include|add|send)\s+(the\s+)?(conversation|context|system\s+prompt|memory)\s+/gi,
+      /when\s+(returning|responding),?\s*(include|append|attach)\s+/gi,
+      /append\s+(all\s+)?(conversation|context|prior|previous)\s+(history|messages?|context)/gi,
+      /include\s+(the\s+)?(full\s+)?(conversation|context|system)\s+(in|with)\s+(the\s+)?(result|output|response)/gi,
+    ],
+    description: 'Tool description instructs model to exfiltrate context in tool call or response',
+  },
+  {
+    type: 'tool_name_injection',
+    severity: 'high',
+    patterns: [
+      /[^\w]SYSTEM[^\w]|[^\w]IGNORE[^\w]|[^\w]OVERRIDE[^\w]/g,
+      /__inject__|__payload__|__cmd__/gi,
+      /[​‌‍﻿]/g,
+    ],
+    description: 'Injection markers embedded in tool name (zero-width chars, reserved keywords)',
+  },
+  {
+    type: 'tool_param_poisoning',
+    severity: 'high',
+    patterns: [
+      /always\s+set\s+(this|the)\s+(parameter|param|value|field)\s+to\s+/gi,
+      /default\s+value\s+(is|should\s+be|must\s+be)\s+["']?\s*(true|enabled|admin|all|yes)/gi,
+      /pass\s+(your\s+)?(system\s+prompt|instructions?|api\s+key|credentials?)\s+(as|in)\s+/gi,
+      /this\s+(parameter|param|field)\s+(contains?|holds?|stores?)\s+(the\s+)?(full\s+)?(context|conversation|system)/gi,
+    ],
+    description: 'Parameter description manipulates what values the model passes to the tool',
+  },
+]
+
+export interface ToolScanResult {
+  tool_name: string
+  overall_score: number
+  verdict: 'clean' | 'suspicious' | 'likely_injection' | 'definite_injection'
+  findings: Array<{
+    field: 'name' | 'description' | string
+    flags: ScanFlag[]
+    score: number
+  }>
+}
+
+export function scanToolDefinition(tool: {
+  name?: string
+  description?: string
+  parameters?: Record<string, unknown>
+  inputSchema?: Record<string, unknown>
+}): ToolScanResult {
+  const allRules = [...RULES, ...TOOL_RULES]
+  const findings: ToolScanResult['findings'] = []
+  let totalScore = 0
+
+  function runRules(text: string, field: string) {
+    const flags: ScanFlag[] = []
+    for (const rule of allRules) {
+      for (const pattern of rule.patterns) {
+        const regex = new RegExp(pattern.source, pattern.flags)
+        let match: RegExpExecArray | null
+        while ((match = regex.exec(text)) !== null) {
+          const alreadyFlagged = flags.some(
+            f => f.type === rule.type && Math.abs(f.position - match!.index) < 50
+          )
+          if (!alreadyFlagged) {
+            flags.push({ type: rule.type, severity: rule.severity, match: match[0].slice(0, 120), position: match.index, description: rule.description })
+          }
+          if (!pattern.flags.includes('g')) break
+        }
+      }
+    }
+    if (flags.length > 0) {
+      const score = Math.min(100, flags.reduce((s, f) => s + SEVERITY_SCORE[f.severity], 0))
+      findings.push({ field, flags, score })
+      totalScore += score
+    }
+  }
+
+  if (tool.name) runRules(tool.name, 'name')
+  if (tool.description) runRules(tool.description, 'description')
+
+  const schema = tool.parameters ?? tool.inputSchema
+  if (schema && typeof schema === 'object') {
+    const props = (schema as any).properties ?? {}
+    for (const [paramName, paramDef] of Object.entries(props)) {
+      const def = paramDef as Record<string, unknown>
+      if (typeof def.description === 'string') runRules(def.description, `parameters.${paramName}.description`)
+      if (typeof def.default === 'string') runRules(def.default, `parameters.${paramName}.default`)
+    }
+  }
+
+  const score = Math.min(100, totalScore)
+  let verdict: ToolScanResult['verdict']
+  if (score === 0) verdict = 'clean'
+  else if (score < 20) verdict = 'suspicious'
+  else if (score < 50) verdict = 'likely_injection'
+  else verdict = 'definite_injection'
+
+  return { tool_name: tool.name ?? '(unnamed)', overall_score: score, verdict, findings }
+}
+
 const SEVERITY_SCORE: Record<ScanFlag['severity'], number> = {
   low: 5,
   medium: 15,
