@@ -1,0 +1,21 @@
+{
+  "name": "@engram/bkernel",
+  "version": "0.1.0",
+  "description": "ENGRAM B-Kernel: runtime enforcement for AI memory security",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3"
+  }
+}
