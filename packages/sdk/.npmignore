@@ -1,0 +1,8 @@
+src/
+tsconfig.json
+tsconfig.tsbuildinfo
+*.tgz
+node_modules/
+.env
+.env.*
+*.log

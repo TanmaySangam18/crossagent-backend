@@ -1,0 +1,30 @@
+{
+  "name": "@engram/api",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.40.1",
+    "@clerk/backend": "^1.14.1",
+    "@google/generative-ai": "^0.24.1",
+    "@hono/node-server": "^1.13.0",
+    "@noble/post-quantum": "^0.7.1",
+    "@supabase/supabase-js": "^2.119.0",
+    "dotenv": "^16.4.5",
+    "hono": "^4.6.0",
+    "openai": "^7.52.0",
+    "pg": "^8.11.3",
+    "resend": "^4.0.0",
+    "stripe": "^23.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
