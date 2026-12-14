@@ -187,6 +187,33 @@ Verdicts: `clean` (0–29) · `suspicious` (30–59) · `likely_injection` (60�
 
 ---
 
+## Works with your stack
+
+ENGRAM is framework-agnostic. Drop it in front of any agent:
+
+| Integration | Status | Notes |
+|---|---|---|
+| **Claude (Anthropic)** | ✅ Native | claude.ai + claude-code, Anthropic SDK |
+| **OpenAI Agents SDK** | ✅ Native | Assistants API, GPT-4o, o3 |
+| **MCP (Model Context Protocol)** | ✅ Native | Scan tool schemas before registration |
+| **LangChain / LangGraph** | ✅ Native | Drop into any chain or agent executor |
+| **Vercel AI SDK** | ✅ Native | Middleware-compatible, works in Next.js Edge |
+| **Supabase** | ✅ Native | pgvector memory store with ENGRAM integrity layer |
+| **OpenAI GPTs / Custom GPTs** | ✅ Native | Action schema scanning |
+| **Custom / bring your own** | ✅ | REST API — any framework, any language |
+
+---
+
+## ENGRAM is not a WAF
+
+ENGRAM is **not** a web application firewall, an input sanitizer, or a jailbreak filter. It does not block single-turn attacks.
+
+A WAF sees one request and decides pass/fail. ENGRAM watches the agent's **entire belief state** evolve across sessions, detects when behavior starts drifting from the intended envelope, and traces the drift back to its origin.
+
+The threat model: an adversary with **legitimate write access** (a normal user, an integrated MCP tool, a retrieval source) who poisons the agent's memory over time. No existing WAF, rate limiter, or single-turn filter sees this attack. ENGRAM is the only system that does.
+
+---
+
 ## What ENGRAM does that nothing else does
 
 | Capability | ENGRAM | supermemory | LangChain Memory | MemGPT |
