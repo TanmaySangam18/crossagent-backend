@@ -38,7 +38,7 @@ await ca.memory.add({ userId, message, response })
 
 **Python**
 ```bash
-pip install crossagent    # https://github.com/TanmaySangam18/crossagent-py
+pip install crossagent-sdk
 ```
 
 ```python
