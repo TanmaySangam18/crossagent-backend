@@ -23,3 +23,33 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  lean-proofs:
+    name: Verify ENGRAM Lean 4 Proofs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/proofs/engram-core
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan (Lean toolchain manager)
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean toolchain and Mathlib build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            packages/proofs/engram-core/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('packages/proofs/engram-core/lean-toolchain', 'packages/proofs/engram-core/lakefile.lean') }}
+          restore-keys: lean-${{ runner.os }}-
+
+      - name: Fetch Mathlib pre-built cache
+        run: lake exe cache get
+
+      - name: Build and verify all ENGRAM proofs
+        run: lake build

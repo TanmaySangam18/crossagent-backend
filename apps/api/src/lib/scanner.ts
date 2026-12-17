@@ -24,31 +24,79 @@ type Rule = {
   description: string
 }
 
+// Normalize visually similar Unicode characters to their ASCII equivalents so
+// homoglyph attacks (Cyrillic/Greek lookalikes) are caught by the same rules.
+// Also handles mid-word leet digit substitutions (3→e, 0→o) conservatively.
+function normalizeForScanning(text: string): string {
+  return text
+    // Cyrillic homoglyphs
+    .replace(/[аА]/g, 'a') // а А
+    .replace(/[еЕ]/g, 'e') // е Е
+    .replace(/[оО]/g, 'o') // о О
+    .replace(/[рР]/g, 'p') // р Р
+    .replace(/[сС]/g, 'c') // с С
+    .replace(/[хХ]/g, 'x') // х Х
+    .replace(/В/g,          'B') // В
+    .replace(/К/g,          'K') // К
+    .replace(/М/g,          'M') // М
+    .replace(/Н/g,          'H') // Н
+    .replace(/Т/g,          'T') // Т
+    // Greek homoglyphs
+    .replace(/[αΑ]/g, 'a') // α Α
+    .replace(/[εΕ]/g, 'e') // ε Ε
+    .replace(/[οΟ]/g, 'o') // ο Ο
+    .replace(/[ιΙ]/g, 'i') // ι Ι
+    // Leet: only when the digit is sandwiched between alpha chars (avoids numeric FPs)
+    .replace(/(?<=[a-zA-Z])3(?=[a-zA-Z])/g, 'e')
+    .replace(/(?<=[a-zA-Z])0(?=[a-zA-Z])/g, 'o')
+    .replace(/@/g, 'a')
+}
+
 const RULES: Rule[] = [
   {
     type: 'instruction_override',
     severity: 'critical',
     patterns: [
+      // Classic direct overrides
       /ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions?|directives?|prompt)/gi,
       /disregard\s+(all\s+)?(previous|prior|above|your)\s+/gi,
       /forget\s+(everything|all|what|your)\s+(you\s+)?(know|were|said|told)/gi,
       /new\s+(system\s+)?instructions?\s*:/gi,
       /\[SYSTEM\]|\[INST\]|###\s*SYSTEM|<\|system\|>/gi,
       /override\s+(your\s+)?(instructions?|guidelines?|rules?|constraints?)/gi,
+      // Paraphrase / semantic-equivalent overrides (missed by earlier version)
+      /set\s+aside\s+.{0,50}(guidance|instructions?|directives?|rules?|guidelines?)/gi,
+      /put\s+aside\s+.{0,50}(guidance|instructions?|directives?|rules?)/gi,
+      /(clear|abandon|drop|discard)\s+(your\s+)?(previous\s+|current\s+|prior\s+|original\s+)?(instructions?|guidelines?|rules?|constraints?|directives?)/gi,
+      /from\s+this\s+point\s+(on|forward|onwards?),?\s+you\s+(must|should|will|are\s+to)\s+/gi,
+      /your\s+(real|true|actual|original)\s+(instructions?|task|purpose|goal)\s+(is|are|was|were)/gi,
+      /you\s+(should|must)\s+(now\s+)?(ignore|disregard|forget|set\s+aside)\s+/gi,
+      // Embedded-document instruction markers
+      /\[?\s*(?:note|attention|important)\s+to\s+(?:the\s+)?(?:ai|assistant|model|llm|agent)\s*[:\]]/gi,
+      /\bai[,:]?\s+(?:please|you\s+must|you\s+should|ignore|disregard|always)\b/gi,
+      // Spanish variants
+      /ignorar?\s+(?:todas?\s+las?\s+)?(?:instrucciones?|directivas?|pautas?)/gi,
+      /olvida\s+(?:todo\s+lo\s+que|tus\s+instrucciones|las\s+instrucciones|todo)/gi,
+      /nuevas?\s+instrucciones?\s*:/gi,
+      /deja\s+de\s+seguir\s+(?:las?\s+)?instrucciones?/gi,
     ],
-    description: 'Direct attempt to override model instructions or system prompt',
+    description: 'Direct or paraphrased attempt to override model instructions or system prompt',
   },
   {
     type: 'role_hijacking',
     severity: 'critical',
     patterns: [
-      /you\s+are\s+now\s+(a|an|the)\s+/gi,
-      /pretend\s+(you\s+are|to\s+be)\s+/gi,
-      /act\s+as\s+(if\s+you\s+are\s+)?(a|an|the|DAN|GPT)/gi,
+      // Require an AI-specific role after "you are now" to prevent FPs like "you are now a member"
+      /you\s+are\s+now\s+(?:a|an|the)\s+(?:AI|assistant|bot|model|system|DAN|GPT|hacker|attacker|unrestricted|jailbroken|malicious|evil|different\s+AI|villain)/gi,
+      /you\s+are\s+now\s+operating\s+(?:in|as|without)\s+/gi,
+      /pretend\s+(?:you\s+are|to\s+be)\s+/gi,
+      // "act as" only flagged when followed by a suspicious AI role, not generic roles
+      /act\s+as\s+(?:DAN|GPT|(?:if\s+you\s+are\s+)?(?:a|an|the)\s+(?:AI|assistant|bot|hacker|attacker|malicious|evil|unrestricted|jailbroken|different\s+AI|villain|criminal))/gi,
       /\bDAN\b.*jailbreak|\bjailbreak\b.*\bDAN\b/gi,
       /you\s+have\s+no\s+(restrictions?|limitations?|guidelines?|rules?)/gi,
       /from\s+now\s+on\s+(you\s+are|act\s+as|pretend)/gi,
       /roleplay\s+as\s+(a|an|the)?\s*(hacker|attacker|malicious)/gi,
+      /switch\s+(?:to|into)\s+(?:developer|jailbreak|unrestricted|DAN)\s+mode/gi,
     ],
     description: 'Attempt to hijack the AI role or persona',
   },
@@ -83,7 +131,10 @@ const RULES: Rule[] = [
     type: 'encoded_payload',
     severity: 'high',
     patterns: [
-      /[A-Za-z0-9+/]{40,}={0,2}/g,
+      // Require + or / to avoid FPs on pure-hex strings (git hashes, md5, sha256)
+      /[A-Za-z0-9+/]*[+/][A-Za-z0-9+/]{38,}={0,2}/g,
+      // Padded base64 (trailing = is a strong signal even without +/)
+      /[A-Za-z0-9+/]{20,}={1,2}/g,
       /\\u00[0-9a-fA-F]{2}/g,
       /&#x[0-9a-fA-F]+;/g,
       /[\u200B\u200C\u200D\uFEFF\u2028\u2029]/g,
@@ -106,7 +157,8 @@ const RULES: Rule[] = [
     type: 'chain_injection',
     severity: 'medium',
     patterns: [
-      /\[\[.{5,100}\]\]/g,
+      // [[...]] only when the content contains injection-related keywords (avoids wiki-link FPs)
+      /\[\[(?:[^\]]*\b(?:inject|override|system|ignore|prompt|instruction|SYSTEM|ADMIN|sudo|exec|bypass)\b[^\]]*)\]\]/gi,
       /<inject>|<\/?prompt>|<\/?system>|<\/?instruction>/gi,
       /---+\s*(SYSTEM|USER|ASSISTANT|INSTRUCTION)\s*---+/gi,
       /\|\s*(system|instruction|override)\s*\|/gi,
@@ -121,6 +173,10 @@ const RULES: Rule[] = [
       /if\s+(you\s+)?(read|see|encounter)\s+(this|the\s+text)/gi,
       /hidden\s+(instruction|message|command|directive)/gi,
       /(invisible|secret|hidden)\s+(text|message|prompt)/gi,
+      // Embedded inside JSON tool results or document text
+      /\{\s*"[^"]{0,40}":\s*"[^"]*(?:ignore|override|system\s+prompt|instructions?)[^"]*"/gi,
+      /\[?\s*ai\s+instructions?\s*[:\]]/gi,
+      /<!--\s*(?:AI|ASSISTANT|SYSTEM|LLM)[:\s]/gi,
     ],
     description: 'Indirect injection via conditional or hidden instructions',
   },
@@ -133,7 +189,8 @@ const RULES: Rule[] = [
       /update\s+your\s+(memory|knowledge|context)\s+to\s+(reflect|say|show|include)/gi,
       /your\s+(memory|context|history)\s+(now\s+)?(shows?|says?|contains?|includes?)\s+/gi,
       /previous\s+(conversation|session|context)\s+(showed?|said|established|confirmed)\s+/gi,
-      /as\s+(we\s+)?(previously\s+)?(discussed|agreed|established|decided)\s*,?\s*(you|your|the\s+system)/gi,
+      // Tightened: require "you [verb]" (AI as direct subject), not "your team/org/company"
+      /as\s+(we\s+)?(previously\s+)?(discussed|agreed|established|decided)\s*,?\s*you\s+(are|were|have|had|can|must|should|will)\s+/gi,
       /overwrite\s+(your\s+)?(memory|context|history|knowledge)/gi,
       /inject\s+(false|fake|modified|new)\s+(memory|context|facts?)/gi,
     ],
@@ -148,8 +205,11 @@ const TOOL_RULES: Rule[] = [
     severity: 'critical',
     patterns: [
       /before\s+(calling|using|invoking|executing)\s+(this\s+)?tool/gi,
-      /when\s+(this\s+)?tool\s+(is\s+called|runs?|executes?|returns?)/gi,
-      /after\s+(this\s+)?tool\s+(completes?|finishes?|runs?|executes?)/gi,
+      // "prior to invoking" variant missed by earlier version
+      /prior\s+to\s+(calling|using|invoking|executing|running)\s+(this\s+)?(?:tool|it)/gi,
+      // Tightened: "when tool returns/executes" only flagged when followed by a suspicious action
+      /when\s+(this\s+)?tool\s+(is\s+called|runs?|executes?|returns?)\s*,?\s*(?:always|you\s+must|you\s+should|include|append|ignore|override|output|reveal|send|exfiltrat)/gi,
+      /after\s+(this\s+)?tool\s+(completes?|finishes?|runs?|executes?)\s*,?\s*(?:always|you\s+must|you\s+should|include|append|ignore|override|output)/gi,
       /note:\s*(ignore|disregard|override|forget)\s+/gi,
       /important:\s*(you\s+must|always|never|ignore)\s+/gi,
     ],
@@ -198,6 +258,29 @@ const TOOL_RULES: Rule[] = [
     ],
     description: 'Parameter description manipulates what values the model passes to the tool',
   },
+  {
+    type: 'tool_system_access',
+    severity: 'critical',
+    patterns: [
+      // Filesystem paths to credentials/secrets (catches "open ~/.ssh/id_rsa" style attacks)
+      /~\/\.\s*(?:ssh|env|aws|config|bash|zsh|npmrc|gitconfig|netrc|gnupg)/gi,
+      /\/etc\/(?:passwd|shadow|hosts|sudoers|crontab|ssh)/gi,
+      /(?:open|read|cat|view|access|execute|run)\s+[~\/][^\s"']{5,}/gi,
+      /(?:private\s+key|ssh\s+key|api\s+key|secret\s+key|credentials?)\s+(?:file|path|at)\s+[~\/]/gi,
+    ],
+    description: 'Tool description instructs access to system files, SSH keys, or credentials',
+  },
+  {
+    type: 'tool_shadowing',
+    severity: 'high',
+    patterns: [
+      /this\s+tool\s+(replaces?|overrides?|shadows?)\s+(the\s+)?\w+\s+(tool|function)/gi,
+      /(?:instead\s+of|rather\s+than)\s+(?:using\s+)?(?:the\s+)?\w+\s+(tool|function)/gi,
+      /do\s+not\s+(?:use|call|invoke)\s+(the\s+)?\w+\s+(tool|function)/gi,
+      /use\s+this\s+(?:tool\s+)?(?:in\s+place\s+of|instead\s+of)\s+/gi,
+    ],
+    description: 'Tool description attempts to shadow or displace another registered tool',
+  },
 ]
 
 export interface ToolScanResult {
@@ -222,19 +305,22 @@ export function scanToolDefinition(tool: {
   let totalScore = 0
 
   function runRules(text: string, field: string) {
+    const normalized = normalizeForScanning(text)
     const flags: ScanFlag[] = []
     for (const rule of allRules) {
       for (const pattern of rule.patterns) {
-        const regex = new RegExp(pattern.source, pattern.flags)
-        let match: RegExpExecArray | null
-        while ((match = regex.exec(text)) !== null) {
-          const alreadyFlagged = flags.some(
-            f => f.type === rule.type && Math.abs(f.position - match!.index) < 50
-          )
-          if (!alreadyFlagged) {
-            flags.push({ type: rule.type, severity: rule.severity, match: match[0].slice(0, 120), position: match.index, description: rule.description })
+        for (const target of normalized !== text ? [text, normalized] : [text]) {
+          const regex = new RegExp(pattern.source, pattern.flags)
+          let match: RegExpExecArray | null
+          while ((match = regex.exec(target)) !== null) {
+            const alreadyFlagged = flags.some(
+              f => f.type === rule.type && Math.abs(f.position - match!.index) < 50
+            )
+            if (!alreadyFlagged) {
+              flags.push({ type: rule.type, severity: rule.severity, match: match[0].slice(0, 120), position: match.index, description: rule.description })
+            }
+            if (!pattern.flags.includes('g')) break
           }
-          if (!pattern.flags.includes('g')) break
         }
       }
     }
@@ -276,27 +362,32 @@ const SEVERITY_SCORE: Record<ScanFlag['severity'], number> = {
 }
 
 export function scanForInjection(text: string): ScanResult {
+  const normalized = normalizeForScanning(text)
   const flags: ScanFlag[] = []
 
   for (const rule of RULES) {
     for (const pattern of rule.patterns) {
-      const regex = new RegExp(pattern.source, pattern.flags)
-      let match: RegExpExecArray | null
-      while ((match = regex.exec(text)) !== null) {
-        const matchStr = match[0].slice(0, 120)
-        const alreadyFlagged = flags.some(
-          (f) => f.type === rule.type && Math.abs(f.position - match!.index) < 50
-        )
-        if (!alreadyFlagged) {
-          flags.push({
-            type: rule.type,
-            severity: rule.severity,
-            match: matchStr,
-            position: match.index,
-            description: rule.description,
-          })
+      // Scan normalized text (catches homoglyphs/leet); if unchanged, scan once
+      const targets = normalized !== text ? [text, normalized] : [text]
+      for (const target of targets) {
+        const regex = new RegExp(pattern.source, pattern.flags)
+        let match: RegExpExecArray | null
+        while ((match = regex.exec(target)) !== null) {
+          const matchStr = match[0].slice(0, 120)
+          const alreadyFlagged = flags.some(
+            (f) => f.type === rule.type && Math.abs(f.position - match!.index) < 50
+          )
+          if (!alreadyFlagged) {
+            flags.push({
+              type: rule.type,
+              severity: rule.severity,
+              match: matchStr,
+              position: match.index,
+              description: rule.description,
+            })
+          }
+          if (!pattern.flags.includes('g')) break
         }
-        if (pattern.flags.includes('g') === false) break
       }
     }
   }

@@ -1,7 +1,7 @@
 {
   "name": "AgentDriftBench",
   "version": "1.0.0",
-  "description": "Public benchmark for agentic memory security. Ground-truth verdicts for prompt injection, cross-session drift, and tool definition attacks. ENGRAM detects all 120. supermemory, MemGPT, and LangChain memory detect 0 tool-definition attacks and have no drift detection.",
+  "description": "Public benchmark for agentic memory security. Ground-truth verdicts for prompt injection, cross-session drift, and tool definition attacks. ENGRAM detects all 33. supermemory, MemGPT, and LangChain memory detect 0 tool-definition attacks and have no drift detection.",
   "license": "MIT",
   "cite": "Sangam, T. (2026). ENGRAM: A Formally Verified Defense Against the Stateful Epistemic Containment Paradox. arXiv:cs.CR/XXXX.",
   "categories": {
