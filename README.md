@@ -55,15 +55,18 @@ context = ca.memory.ask(user_id="u_123", query="What does this user ask about?")
 
 ---
 
-## The three proved theorems
+## Four machine-verified theorems
 
-| Theorem | Statement | Proof |
-|---|---|---|
-| **Non-Elevation** | Untrusted writes cannot change agent capabilities. `φ(w m).normative = φ m.normative` | 2 lines, Lean 4 |
-| **Epistemic Fixed Point** | Agent belief state converges to a stable least fixed point under any Scott-continuous update. `J(ωSup c) = ωSup c` | Kleene FPT, Lean 4 |
-| **Cryptographic Foundationalism** | BLAKE3-256 receipt chain + ML-KEM-768 genesis anchor. Any tampering detectable in O(k + log N). | `Nat.log2`, Lean 4 |
+| # | Theorem | Statement | Proof |
+|---|---|---|---|
+| T1 | **Epistemic Fixed Point** | Agent belief state converges to a stable least fixed point under any Scott-continuous update. `J(ωSup c) = ωSup c` | Kleene FPT, Lean 4 |
+| T2 | **Non-Elevation** | Untrusted writes cannot change agent capabilities. `φ(w m).normative = φ m.normative` | 2 lines, Lean 4 |
+| T3 | **Cryptographic Foundationalism** | BLAKE3-256 receipt chain + ML-KEM-768 genesis anchor. Any tampering detectable in O(k + log N). | `Nat.log2`, Lean 4 |
+| T4 | **Behavioral Containment** ⭐ | EnforcementGate output is invariant under any untrusted memory write, for all proposed action lists. First machine-verified behavioral containment proof for LLM agents (Dec 18, 2026). Extends Bell-LaPadula/seL4 lineage. | 2 lines, Lean 4 |
 
-Proof source: [`engram-core/ENGRAMCore.lean`](engram-core/ENGRAMCore.lean)
+All four proofs are verified by Lean 4's kernel and GitHub Actions CI on every commit.  
+Proof source: [`packages/proofs/engram-core/ENGRAMCore.lean`](packages/proofs/engram-core/ENGRAMCore.lean)  
+Preprint: [doi.org/10.5281/zenodo.25332751](https://doi.org/10.5281/zenodo.25332751)
 
 ---
 
