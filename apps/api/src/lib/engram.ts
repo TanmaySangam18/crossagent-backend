@@ -234,14 +234,27 @@ export async function searchMemories(
   if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return []
   try {
     const vec = await embed(query)
-    const { data, error } = await sb().rpc('engram_search', {
+    // Hybrid: 0.65 × vector cosine + 0.25 × BM25 full-text + 0.10 × recency
+    const { data, error } = await sb().rpc('engram_search_hybrid', {
       p_user_id: userId,
       p_embedding: `[${vec.join(',')}]`,
+      p_query: query,
       p_limit: limit,
     })
-    if (error) throw new Error(error.message)
+    if (error) {
+      // Migration not yet applied — fall back to pure vector search
+      const { data: vdata, error: verr } = await sb().rpc('engram_search', {
+        p_user_id: userId,
+        p_embedding: `[${vec.join(',')}]`,
+        p_limit: limit,
+      })
+      if (verr) throw new Error(verr.message)
+      return (vdata ?? [])
+        .filter((r: any) => r.score > 0.45)
+        .map((r: any) => ({ ...r, content: safeDecrypt(r.content, userId) }))
+    }
     return (data ?? [])
-      .filter((r: any) => r.score > 0.45)
+      .filter((r: any) => r.score > 0.08)
       .map((r: any) => ({ ...r, content: safeDecrypt(r.content, userId) }))
   } catch (e) {
     console.warn('⚠ Engram searchMemories failed (non-fatal):', (e as any).message)
