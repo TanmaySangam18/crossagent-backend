@@ -8,6 +8,7 @@ import Mathlib.Topology.Order.ScottTopology
 import Mathlib.Analysis.SpecialFunctions.Exp
 import Mathlib.Analysis.SpecialFunctions.ExpDeriv
 import Mathlib.Topology.Algebra.Order.LiminfLimsup
+import Mathlib.Analysis.SpecificLimits.Basic
 
 namespace ENGRAM
 
@@ -540,10 +541,19 @@ theorem t5c_probabilistic
 theorem t5c_deterministic_limit (δ : ℝ) (hδ : 0 < δ) :
     Filter.Tendsto (fun N : ℕ => ViolationBound N δ) Filter.atTop (nhds 0) := by
   unfold ViolationBound
-  -- N ↦ exp(−2δ²·N) → 0 because −2δ² < 0 and N → +∞ forces exponent → −∞.
-  -- LEAN_CI: Real.tendsto_exp_atBot ∘ (tendsto_natCast_atTop_atTop scaled by −2δ²).
-  -- ~8 lines via Filter.Tendsto.atBot_mul_const_of_neg.
-  sorry
+  -- Rewrite exp(−2Nδ²) = (exp(−2δ²))^N via induction, then apply geometric series limit.
+  have heq : ∀ N : ℕ, Real.exp (-2 * ↑N * δ ^ 2) = (Real.exp (-2 * δ ^ 2)) ^ N := by
+    intro N
+    induction N with
+    | zero => simp
+    | succ n ih =>
+      have hstep : (-2 : ℝ) * ↑(n + 1) * δ ^ 2 = -2 * ↑n * δ ^ 2 + (-2 * δ ^ 2) := by
+        push_cast; ring
+      rw [hstep, Real.exp_add, ih, ← pow_succ]
+  simp_rw [heq]
+  apply tendsto_pow_atTop_nhds_zero_of_lt_one
+  · exact (Real.exp_pos _).le
+  · exact Real.exp_lt_one_iff.mpr (by linarith [pow_pos hδ 2])
 
 /-- Live-data certificate: the formal output of a /security/probe session.
     Packages the probe count, empirical mean, confidence gap, and the
