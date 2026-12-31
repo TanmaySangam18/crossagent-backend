@@ -14,26 +14,42 @@ const SERVER_INFO = {
 const TOOLS = [
   {
     name: 'remember',
-    description: 'Store a fact, preference, or current activity in Engram memory. Auto-categorized by AI.',
+    description: 'Store a fact, preference, or current activity in Engram memory. Auto-categorized by AI. Use namespace to share memory across agents.',
     inputSchema: {
       type: 'object',
       properties: {
-        content:  { type: 'string', description: 'The fact or memory to store (one sentence, ≤ 20 words)' },
-        mem_type: { type: 'string', enum: ['fact', 'preference', 'episode'], default: 'fact', description: 'fact=permanent, preference=like/dislike, episode=current activity' },
+        content:   { type: 'string', description: 'The fact or memory to store (one sentence, ≤ 20 words)' },
+        mem_type:  { type: 'string', enum: ['fact', 'preference', 'episode'], default: 'fact', description: 'fact=permanent, preference=like/dislike, episode=current activity' },
+        namespace: { type: 'string', description: 'Memory namespace for cross-agent sharing (default: "default")', default: 'default' },
       },
       required: ['content'],
     },
   },
   {
     name: 'recall',
-    description: 'Search Engram memory using semantic vector search. Returns the most relevant stored facts.',
+    description: 'Search Engram memory using hybrid BM25 + vector search with optional Gemini reranking. Returns the most relevant stored facts.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'What to search for in memory' },
-        limit: { type: 'number', description: 'Max results (default: 8)', default: 8 },
+        query:     { type: 'string', description: 'What to search for in memory' },
+        limit:     { type: 'number', description: 'Max results (default: 8)', default: 8 },
+        namespace: { type: 'string', description: 'Memory namespace to search (default: "default")', default: 'default' },
+        rerank:    { type: 'boolean', description: 'Use Gemini cross-encoder reranking for higher precision (default: false)', default: false },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'ingest_trace',
+    description: 'Ingest a Claude Code or agent session trace — extracts and stores memories from conversation turns. Compatible with Claude Code JSONL format.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        messages:  { type: 'array', description: 'Array of {role, content} message objects from the agent session', items: { type: 'object', properties: { role: { type: 'string', enum: ['user', 'assistant'] }, content: { type: 'string' } }, required: ['role', 'content'] } },
+        agent:     { type: 'string', description: 'Agent identifier (e.g. "claude-code", "cursor", "codex")' },
+        namespace: { type: 'string', description: 'Namespace to store trace memories (default: "default")', default: 'default' },
+      },
+      required: ['messages', 'agent'],
     },
   },
   {
@@ -145,16 +161,24 @@ async function handleMessage(method: string, params: any, id: any, userId: strin
     if (!name) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'name required' } }
     try {
       const { searchMemories, addMemory, listAllMemories, getProfile, getContextString,
-              getReceiptChain, getCapabilityState, addNorm } = await import('../lib/engram.js')
+              getReceiptChain, getCapabilityState, addNorm, ingestTrace } = await import('../lib/engram.js')
       const a = args ?? {}
 
       if (name === 'remember') {
-        await addMemory({ userId, question: '', response: a.content, sourceAgent: 'mcp', targetAgent: a.mem_type || 'fact' })
-        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `✓ Remembered: "${a.content}"` }] } }
+        const ns = a.namespace || 'default'
+        await addMemory({ userId, question: '', response: a.content, sourceAgent: 'mcp', targetAgent: a.mem_type || 'fact', namespace: ns })
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `✓ Remembered in [${ns}]: "${a.content}"` }] } }
       }
       if (name === 'recall') {
-        const mems = await searchMemories(userId, a.query, a.limit ?? 8)
+        const mems = await searchMemories(userId, a.query, a.limit ?? 8, a.namespace || 'default', a.rerank ?? false)
         const text = mems.length ? mems.map((m: any) => `[${m.mem_type}] ${m.content}`).join('\n') : 'No relevant memories found.'
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
+      }
+      if (name === 'ingest_trace') {
+        if (!Array.isArray(a.messages) || a.messages.length < 2) throw new Error('messages must be an array of at least 2')
+        if (!a.agent) throw new Error('agent is required')
+        const result = await ingestTrace({ userId, messages: a.messages, agent: a.agent, namespace: a.namespace || 'default' })
+        const text = `✓ Trace ingested — ${result.turns} turns processed, memories extracted and stored in [${a.namespace || 'default'}]`
         return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
       }
       if (name === 'get_context') {

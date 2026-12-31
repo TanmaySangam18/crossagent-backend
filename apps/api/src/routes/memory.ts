@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { countMonthlyMemories, listAllMemories, deleteMemory, updateMemory, addManualMemory, importFromUrl, importFromText, searchMemories, askMemory, getProfile, addMemory, getWeeklyDigestData, seedDemoMemories } from '../lib/engram.js'
+import { countMonthlyMemories, listAllMemories, deleteMemory, updateMemory, addManualMemory, importFromUrl, importFromText, searchMemories, askMemory, getProfile, addMemory, getWeeklyDigestData, seedDemoMemories, ingestTrace } from '../lib/engram.js'
 import { sendReceipt, sendDigestEmail } from '../lib/email.js'
 import { checkAndIncrement } from '../lib/billing.js'
 import { requireAuth, requireAnyAuth } from '../middleware/auth.js'
@@ -171,13 +171,31 @@ memory.get('/search', async (c) => {
   const userId = c.get('userId')
   const q = c.req.query('q')
   const namespace = c.req.query('namespace') || 'default'
+  const rerank = c.req.query('rerank') === 'true'
   if (!q) return c.json({ error: 'q required' }, 400)
   try {
     const gate = await checkAndIncrement(userId, 'search')
     if (!gate.allowed) return c.json({ error: `Monthly search limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
-    const memories = await searchMemories(userId, q, 5, namespace)
-    logAuditEvent(userId, 'search', { query: q, metadata: { namespace } }).catch(() => {})
+    const memories = await searchMemories(userId, q, 5, namespace, rerank)
+    logAuditEvent(userId, 'search', { query: q, metadata: { namespace, rerank } }).catch(() => {})
     return c.json({ memories })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.post('/trace', async (c) => {
+  const userId = c.get('userId')
+  try {
+    const body = await c.req.json()
+    const { messages, agent, namespace } = body
+    if (!Array.isArray(messages) || messages.length < 2) return c.json({ error: 'messages must be an array of at least 2 messages' }, 400)
+    if (!agent || typeof agent !== 'string') return c.json({ error: 'agent is required' }, 400)
+    const invalid = messages.find((m: any) => !m.role || !m.content || typeof m.content !== 'string')
+    if (invalid) return c.json({ error: 'each message must have role and content' }, 400)
+    const result = await ingestTrace({ userId, messages, agent, namespace: namespace || 'default' })
+    logAuditEvent(userId, 'store', { query: `trace:${agent}`, metadata: { turns: result.turns, namespace } }).catch(() => {})
+    return c.json({ ok: true, ...result })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
   }

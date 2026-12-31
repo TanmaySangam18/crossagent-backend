@@ -229,11 +229,42 @@ export async function addMemory({
   }
 }
 
+async function rerankWithGemini(
+  query: string,
+  memories: Array<{ id: string; content: string; mem_type: string; src_agent: string; tgt_agent: string; score: number }>
+): Promise<typeof memories> {
+  if (memories.length < 3 || !process.env.GEMINI_API_KEY) return memories
+  try {
+    const model = genAI().getGenerativeModel({ model: 'gemini-2.5-flash' })
+    const prompt = `Rerank these memory snippets by relevance to the query. Return ONLY a JSON array of their indices from most to least relevant (e.g. [2,0,1]).
+
+Query: "${query.slice(0, 200)}"
+
+Memories:
+${memories.slice(0, 10).map((m, i) => `[${i}] ${m.content.slice(0, 150)}`).join('\n')}
+
+JSON array only:`
+    const r = await model.generateContent(prompt)
+    const match = r.response.text().trim().match(/\[[\d,\s]+\]/)
+    if (!match) return memories
+    const order: number[] = JSON.parse(match[0])
+    if (!order.length || order.some(i => i < 0 || i >= memories.length)) return memories
+    const seen = new Set(order)
+    return [
+      ...order.map(i => memories[i]).filter(Boolean),
+      ...memories.filter((_, i) => !seen.has(i)),
+    ]
+  } catch {
+    return memories
+  }
+}
+
 export async function searchMemories(
   userId: string,
   query: string,
   limit = 5,
-  namespace = 'default'
+  namespace = 'default',
+  rerank = false
 ): Promise<Array<{ id: string; content: string; mem_type: string; src_agent: string; tgt_agent: string; score: number }>> {
   if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return []
   try {
@@ -259,9 +290,10 @@ export async function searchMemories(
         .filter((r: any) => r.score > 0.45)
         .map((r: any) => ({ ...r, content: safeDecrypt(r.content, userId) }))
     }
-    return (data ?? [])
+    const results = (data ?? [])
       .filter((r: any) => r.score > 0.08)
       .map((r: any) => ({ ...r, content: safeDecrypt(r.content, userId) }))
+    return rerank ? rerankWithGemini(query, results) : results
   } catch (e) {
     console.warn('⚠ Engram searchMemories failed (non-fatal):', (e as any).message)
     return []
@@ -716,6 +748,41 @@ export async function getReceiptChain(userId: string, limit = 50): Promise<Recei
   } catch {
     return []
   }
+}
+
+// ─── Agent trace ingest ───────────────────────────────────────────────────────
+
+export async function ingestTrace({
+  userId,
+  messages,
+  agent,
+  namespace = 'default',
+}: {
+  userId: string
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+  agent: string
+  namespace?: string
+}): Promise<{ turns: number; stored: number }> {
+  if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return { turns: 0, stored: 0 }
+  let turns = 0, stored = 0
+  for (let i = 0; i < messages.length - 1; i++) {
+    const curr = messages[i], next = messages[i + 1]
+    if (curr.role !== 'user' || next.role !== 'assistant') continue
+    try {
+      await addMemory({
+        userId,
+        question: curr.content.slice(0, 1000),
+        response: next.content.slice(0, 2000),
+        sourceAgent: 'trace',
+        targetAgent: agent,
+        namespace,
+      })
+      stored++
+    } catch { /* non-fatal */ }
+    turns++
+    i++ // consumed the assistant turn
+  }
+  return { turns, stored }
 }
 
 // ─── ENGRAM v2: Capability state (φ: N → C) ──────────────────────────────────
