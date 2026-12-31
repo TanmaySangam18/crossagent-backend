@@ -117,14 +117,14 @@ memory.post('/seed-demo', requireAuth, async (c) => {
 memory.post('/store', requireAnyAuth, rateLimitMiddleware('memory'), async (c) => {
   try {
     const userId = c.get('userId')
-    const { userEmail, sourceAgent, targetAgent, message, response } = await c.req.json()
+    const { userEmail, sourceAgent, targetAgent, message, response, namespace } = await c.req.json()
 
     const gate = await checkAndIncrement(userId, 'store')
     if (!gate.allowed) {
       return c.json({ error: `Monthly store limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
     }
 
-    await addMemory({ userId, question: message, response, sourceAgent, targetAgent })
+    await addMemory({ userId, question: message, response, sourceAgent, targetAgent, namespace: namespace || 'default' })
     logAuditEvent(userId, 'store', { query: message?.slice(0, 300), aiModel: targetAgent || sourceAgent }).catch(() => {})
     if (userEmail) sendReceipt({ to: userEmail, sourceAgent, targetAgent, question: message, response }).catch(() => {})
     return c.json({ ok: true })
@@ -145,9 +145,23 @@ memory.get('/usage', async (c) => {
 
 memory.get('/list', async (c) => {
   const userId = c.get('userId')
+  const namespace = c.req.query('namespace') || undefined
   try {
-    const memories = await listAllMemories(userId)
+    const memories = await listAllMemories(userId, namespace)
     return c.json({ memories })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+memory.get('/namespaces', async (c) => {
+  const userId = c.get('userId')
+  try {
+    const { createClient } = await import('@supabase/supabase-js')
+    const sb = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_KEY!, { auth: { persistSession: false } })
+    const { data, error } = await sb.rpc('engram_list_namespaces', { p_user_id: userId })
+    if (error) throw new Error(error.message)
+    return c.json({ namespaces: data ?? [] })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
   }
@@ -156,12 +170,13 @@ memory.get('/list', async (c) => {
 memory.get('/search', async (c) => {
   const userId = c.get('userId')
   const q = c.req.query('q')
+  const namespace = c.req.query('namespace') || 'default'
   if (!q) return c.json({ error: 'q required' }, 400)
   try {
     const gate = await checkAndIncrement(userId, 'search')
     if (!gate.allowed) return c.json({ error: `Monthly search limit reached (${gate.limit}/mo). Upgrade to Pro.`, upgrade: true, used: gate.used, limit: gate.limit }, 429)
-    const memories = await searchMemories(userId, q)
-    logAuditEvent(userId, 'search', { query: q }).catch(() => {})
+    const memories = await searchMemories(userId, q, 5, namespace)
+    logAuditEvent(userId, 'search', { query: q, metadata: { namespace } }).catch(() => {})
     return c.json({ memories })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)

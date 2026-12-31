@@ -142,12 +142,14 @@ export async function addMemory({
   response,
   sourceAgent,
   targetAgent,
+  namespace = 'default',
 }: {
   userId: string
   question: string
   response: string
   sourceAgent: string
   targetAgent: string
+  namespace?: string
 }) {
   if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return
   try {
@@ -211,6 +213,7 @@ export async function addMemory({
         src_agent: sourceAgent,
         tgt_agent: targetAgent,
         expires_at: expiresAt,
+        namespace,
         plane: 'D',
         write_trust: 'W_U',
         receipt_id: receipt.id,
@@ -229,7 +232,8 @@ export async function addMemory({
 export async function searchMemories(
   userId: string,
   query: string,
-  limit = 5
+  limit = 5,
+  namespace = 'default'
 ): Promise<Array<{ id: string; content: string; mem_type: string; src_agent: string; tgt_agent: string; score: number }>> {
   if (!process.env.SUPABASE_URL || !process.env.GEMINI_API_KEY) return []
   try {
@@ -240,6 +244,7 @@ export async function searchMemories(
       p_embedding: `[${vec.join(',')}]`,
       p_query: query,
       p_limit: limit,
+      p_namespace: namespace,
     })
     if (error) {
       // Migration not yet applied — fall back to pure vector search
@@ -247,6 +252,7 @@ export async function searchMemories(
         p_user_id: userId,
         p_embedding: `[${vec.join(',')}]`,
         p_limit: limit,
+        p_namespace: namespace,
       })
       if (verr) throw new Error(verr.message)
       return (vdata ?? [])
@@ -262,17 +268,19 @@ export async function searchMemories(
   }
 }
 
-export async function listAllMemories(userId: string) {
+export async function listAllMemories(userId: string, namespace?: string) {
   if (!process.env.SUPABASE_URL) return []
   try {
-    const { data, error } = await sb()
+    let q = sb()
       .from('engram_memories')
-      .select('id, content, mem_type, category, src_agent, tgt_agent, strength, created_at, expires_at')
+      .select('id, content, mem_type, category, src_agent, tgt_agent, namespace, strength, created_at, expires_at')
       .eq('user_id', userId)
       .eq('is_latest', true)
       .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
       .order('created_at', { ascending: false })
       .limit(100)
+    if (namespace) q = q.eq('namespace', namespace) as typeof q
+    const { data, error } = await q
     if (error) throw new Error(error.message)
     return (data ?? []).map((m: any) => ({ ...m, content: safeDecrypt(m.content, userId) }))
   } catch {
