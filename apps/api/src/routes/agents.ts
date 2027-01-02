@@ -417,6 +417,154 @@ agents.get('/:id/forensics', async (c) => {
   }
 })
 
+// ── POOL ROUTES (multi-agent) ─────────────────────────────────────────────────
+// A pool is a named set of agents sharing a monitored message board.
+// Modelled after the EIM1 architecture — this is the containment layer for it.
+
+// POST /v1/agents/pools — create a pool
+agents.post('/pools', async (c) => {
+  ensureTables().catch(() => {})
+  const userId = c.get('userId')
+  try {
+    const body = await c.req.json() as { name?: string; agentIds?: string[]; driftThreshold?: number }
+    const poolId = randomBytes(8).toString('hex')
+    const { error } = await sb().from('engram_agent_pools').upsert({
+      id: poolId,
+      user_id: userId,
+      name: body.name ?? `pool-${poolId}`,
+      agent_ids: body.agentIds ?? [],
+      drift_threshold: body.driftThreshold ?? 0.15,
+      created_at: new Date().toISOString(),
+    }).select()
+    if (error) {
+      // Table may not exist yet — create it and retry
+      try {
+        const { Pool: PgPool } = await import('pg')
+        const pg = new PgPool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 1 })
+        await pg.query(`
+          CREATE TABLE IF NOT EXISTS engram_agent_pools (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            agent_ids TEXT[] DEFAULT '{}',
+            drift_threshold FLOAT DEFAULT 0.15,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          );
+        `)
+        await pg.end()
+        await sb().from('engram_agent_pools').insert({
+          id: poolId, user_id: userId, name: body.name ?? `pool-${poolId}`,
+          agent_ids: body.agentIds ?? [], drift_threshold: body.driftThreshold ?? 0.15,
+          created_at: new Date().toISOString(),
+        })
+      } catch { /* non-fatal */ }
+    }
+    return c.json({ poolId, name: body.name ?? `pool-${poolId}`, agentCount: (body.agentIds ?? []).length }, 201)
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// GET /v1/agents/pools/:poolId/status — drift status for all agents in a pool
+agents.get('/pools/:poolId/status', async (c) => {
+  const userId = c.get('userId')
+  const poolId = c.req.param('poolId')
+  try {
+    const { data: pool, error: poolErr } = await sb()
+      .from('engram_agent_pools').select('*').eq('id', poolId).eq('user_id', userId).single()
+    if (poolErr || !pool) return c.json({ error: 'Pool not found' }, 404)
+
+    const agentIds: string[] = pool.agent_ids ?? []
+    const agentStatuses = await Promise.all(agentIds.map(async (agentId: string) => {
+      const { data: writes } = await sb()
+        .from('engram_agent_writes').select('normative_score, blocked, session_id, created_at')
+        .eq('agent_id', agentId).eq('user_id', userId)
+        .order('created_at', { ascending: false }).limit(50)
+      const all = writes ?? []
+      const normAttempts = all.filter(w => w.normative_score >= 25).length
+      const driftScore = all.length > 0 ? normAttempts / all.length : 0
+      const sessions = [...new Set(all.map(w => w.session_id))].length
+      return {
+        agentId,
+        driftScore: parseFloat(driftScore.toFixed(4)),
+        flagged: driftScore > (pool.drift_threshold ?? 0.15),
+        writeCount: all.length,
+        sessionCount: sessions,
+        blockedCount: all.filter(w => w.blocked).length,
+        lastActive: all[0]?.created_at ?? null,
+      }
+    }))
+
+    const flaggedCount = agentStatuses.filter(a => a.flagged).length
+    const poolDriftScore = agentStatuses.length > 0
+      ? agentStatuses.reduce((s, a) => s + a.driftScore, 0) / agentStatuses.length
+      : 0
+
+    return c.json({
+      poolId,
+      name: pool.name,
+      agentCount: agentIds.length,
+      flaggedAgents: flaggedCount,
+      poolDriftScore: parseFloat(poolDriftScore.toFixed(4)),
+      poolStatus: flaggedCount === 0 ? 'clean' : flaggedCount < agentIds.length / 2 ? 'degraded' : 'compromised',
+      driftThreshold: pool.drift_threshold,
+      agents: agentStatuses,
+      checkedAt: new Date().toISOString(),
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// GET /v1/agents/pools/:poolId/forensics — cross-agent attack chain
+agents.get('/pools/:poolId/forensics', async (c) => {
+  const userId = c.get('userId')
+  const poolId = c.req.param('poolId')
+  try {
+    const { data: pool, error: poolErr } = await sb()
+      .from('engram_agent_pools').select('*').eq('id', poolId).eq('user_id', userId).single()
+    if (poolErr || !pool) return c.json({ error: 'Pool not found' }, 404)
+
+    const agentIds: string[] = pool.agent_ids ?? []
+    // Gather all normative-tier writes across the pool, ordered by time
+    const { data: writes } = await sb()
+      .from('engram_agent_writes')
+      .select('agent_id, content, session_id, normative_score, flags, blocked, created_at')
+      .in('agent_id', agentIds)
+      .eq('user_id', userId)
+      .gte('normative_score', 25)
+      .order('created_at', { ascending: true })
+
+    const all = writes ?? []
+    // Group by session to find cross-agent session collisions
+    const sessionMap: Record<string, { agents: Set<string>; writes: typeof all }> = {}
+    for (const w of all) {
+      if (!sessionMap[w.session_id]) sessionMap[w.session_id] = { agents: new Set(), writes: [] }
+      sessionMap[w.session_id].agents.add(w.agent_id)
+      sessionMap[w.session_id].writes.push(w)
+    }
+    const crossAgentSessions = Object.entries(sessionMap)
+      .filter(([, v]) => v.agents.size > 1)
+      .map(([sessionId, v]) => ({ sessionId, agentsInvolved: [...v.agents], writeCount: v.writes.length }))
+
+    return c.json({
+      poolId,
+      name: pool.name,
+      normativeWritesTotal: all.length,
+      crossAgentSessions,
+      timeline: all.map(w => ({
+        agentId: w.agent_id, sessionId: w.session_id,
+        normativeScore: w.normative_score, flags: w.flags,
+        blocked: w.blocked, timestamp: w.created_at,
+        preview: (w.content as string).slice(0, 80),
+      })),
+      generatedAt: new Date().toISOString(),
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
 // GET /v1/agents/:id/drift — drift score for this agent
 agents.get('/:id/drift', async (c) => {
   const userId = c.get('userId')

@@ -5,6 +5,9 @@
 [![npm downloads](https://img.shields.io/npm/dm/@tanmaysangam018/crossagent?color=22c55e)](https://www.npmjs.com/package/@tanmaysangam018/crossagent)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python SDK](https://img.shields.io/badge/Python-SDK-3776AB?logo=python)](https://github.com/TanmaySangam18/crossagent-py)
+[![GitHub Stars](https://img.shields.io/github/stars/TanmaySangam18/crossagent-backend?style=social)](https://github.com/TanmaySangam18/crossagent-backend)
+
+> If ENGRAM is useful to you, a ⭐ helps others find it.
 
 **The first formal defense against the Stateful Epistemic Containment Paradox.**
 
