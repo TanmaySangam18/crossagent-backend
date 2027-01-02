@@ -19,7 +19,7 @@ export const requireAuth = createMiddleware<AuthVars>(async (c, next) => {
 export const requireApiKey = createMiddleware<AuthVars>(async (c, next) => {
   const header = c.req.header('Authorization')
   if (!header?.startsWith('Bearer ')) {
-    return c.json({ error: 'Engram API key required. Get yours at crossagent.tech/dashboard' }, 401)
+    return c.json({ error: 'Engram API key required. Get yours at crossagentsi.vercel.app/dashboard' }, 401)
   }
   const userId = await verifyApiKey(header.slice(7))
   if (!userId) return c.json({ error: 'Invalid API key' }, 401)

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { scanToolDefinition } from './lib/scanner.js'
+import { scanToolDefinition, scanForInjection } from './lib/scanner.js'
 import { relay } from './routes/relay.js'
 import { memory } from './routes/memory.js'
 import { stripeRoute } from './routes/stripe.js'
@@ -100,6 +100,26 @@ app.post('/telemetry/init', async (c) => {
 })
 
 // ── PUBLIC SECURITY ENDPOINTS (no auth) ─────────────────────────────────────
+
+// POST /security/scan — scan text for prompt injection (public, rate-limited by IP in prod)
+app.post('/security/scan', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as { text?: unknown }
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!text) return c.json({ error: 'text is required and must be a non-empty string' }, 400)
+    if (text.length > 20000) return c.json({ error: 'text must be under 20,000 characters' }, 400)
+    const result = scanForInjection(text)
+    return c.json({
+      score: result.score,
+      verdict: result.verdict,
+      vectors: [...new Set(result.flags.map(f => f.type))],
+      flagged: result.flags.map(f => f.matched),
+      scanned_at: new Date().toISOString(),
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
 
 // POST /security/scan-tools — scan MCP/OpenAI tool definitions for injected instructions (public)
 app.post('/security/scan-tools', async (c) => {

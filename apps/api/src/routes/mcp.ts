@@ -296,25 +296,21 @@ async function handleMessage(method: string, params: any, id: any, userId: strin
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
 }
 
-// OAuth 2.0 discovery — required for Claude Desktop, ChatGPT, Cursor auto-discovery
+// OAuth 2.0 / Bearer token auth — redirects to dashboard where user copies their API key
 mcp.get('/oauth/authorize', (c) => {
-  const redirect = c.req.query('redirect_uri') || 'https://crossagentsi.vercel.app/dashboard'
-  const state    = c.req.query('state') || ''
-  const dest = new URL('https://crossagentsi.vercel.app/oauth/callback')
-  dest.searchParams.set('redirect_uri', redirect)
-  dest.searchParams.set('state', state)
+  const state = c.req.query('state') || ''
+  const dest  = new URL('https://crossagentsi.vercel.app/dashboard')
+  dest.searchParams.set('mcp_connect', '1')
+  if (state) dest.searchParams.set('state', state)
   return c.redirect(dest.toString())
 })
 
 mcp.post('/oauth/token', async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}))
-    const { code } = body
-    if (!code) return c.json({ error: 'invalid_request', error_description: 'code required' }, 400)
-    return c.json({ error: 'invalid_grant', error_description: 'Use your CrossAgent API key directly as a Bearer token — get one at crossagentsi.vercel.app/dashboard' }, 400)
-  } catch {
-    return c.json({ error: 'server_error' }, 500)
-  }
+  // ENGRAM uses API key Bearer tokens directly — no authorization code exchange
+  return c.json({
+    error: 'invalid_grant',
+    error_description: 'ENGRAM uses direct Bearer token auth. Get your API key at crossagentsi.vercel.app/dashboard and use it as: Authorization: Bearer eng_...',
+  }, 400)
 })
 
 // GET /mcp — public manifest for directory crawlers + OAuth discovery
@@ -326,11 +322,9 @@ mcp.get('/', (c) => {
     capabilities: { tools: {} },
     tools: TOOLS,
     auth: {
-      type: 'oauth2',
-      authorization_url: `${base}/mcp/oauth/authorize`,
-      token_url: `${base}/mcp/oauth/token`,
-      scopes: ['memory:read', 'memory:write', 'security:read'],
-      description: 'Use your CrossAgent API key as Bearer token — get one at crossagentsi.vercel.app/dashboard',
+      type: 'bearer',
+      description: 'Use your ENGRAM API key as Bearer token. Get one at crossagentsi.vercel.app/dashboard',
+      get_token_url: 'https://crossagentsi.vercel.app/dashboard',
     },
     transport: { streamable_http: `${base}/mcp` },
   })
