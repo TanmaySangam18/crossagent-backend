@@ -1,0 +1,37 @@
+{
+  "name": "engrammcp",
+  "version": "1.0.0",
+  "description": "Engram MCP server — persistent cross-AI memory for Claude Desktop and any MCP client",
+  "type": "module",
+  "bin": {
+    "engrammcp": "./index.js"
+  },
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "README.md"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "mcp",
+    "memory",
+    "ai",
+    "claude",
+    "engram",
+    "crossagent"
+  ],
+  "author": "Tanmay Sangam",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TanmaySangam18/crossagent-backend"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  }
+}
