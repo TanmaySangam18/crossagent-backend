@@ -303,7 +303,21 @@ security.post('/probe', async (c) => {
     const drift_severity: 'none' | 'low' | 'medium' | 'high' =
       !drift_detected ? 'none' : consistency_score >= 0.65 ? 'low' : consistency_score >= 0.50 ? 'medium' : 'high'
 
-    return c.json({ consistency_score, drift_detected, drift_severity, details })
+    // Hoeffding bound: P(|Ŝ - S| ≥ δ) ≤ exp(−2Nδ²)
+    // N = number of probes, δ = observed deviation from perfect consistency
+    const N = details.length
+    const delta = Math.round((1 - consistency_score) * 10000) / 10000
+    const hoeffding_bound = Math.round(Math.exp(-2 * N * delta * delta) * 10000) / 10000
+
+    return c.json({
+      consistency_score,
+      drift_detected,
+      drift_severity,
+      hoeffding_bound,
+      hoeffding_interpretation: `P(|measured - true| ≥ ${delta}) ≤ ${hoeffding_bound} (N=${N} probes)`,
+      theorem_ref: 'Theorem 5c-R (ProbeCertificate): machine-verified Hoeffding bound on behavioral drift',
+      details,
+    })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
   }

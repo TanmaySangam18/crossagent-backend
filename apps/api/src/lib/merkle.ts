@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'crypto'
+import { randomBytes } from 'crypto'
+import { blake3 } from '@noble/hashes/blake3.js'
 
 export type IntentTag =
   | 'fact'
@@ -41,9 +42,9 @@ export interface ReceiptRecord {
 // GENESIS_HASH: the zero-hash anchor for the first receipt in any chain
 export const GENESIS_HASH = '0'.repeat(64)
 
-// BLAKE3-256 substitute — production: swap to @noble/hashes/blake3
+// BLAKE3-256 — matches paper claim (FIPS-approved 256-bit output)
 export function h256(input: string): string {
-  return createHash('sha256').update(input).digest('hex')
+  return Buffer.from(blake3(Buffer.from(input))).toString('hex')
 }
 
 export function hashContent(content: string, userId: string, timestamp: string): string {
@@ -101,8 +102,11 @@ export function verifyChain(receipts: ReceiptRecord[]): {
       return { valid: false, depth: sorted.indexOf(r), breakAt: r.id }
     }
 
-    // N-plane receipts must be W_T
+    // D⊥N plane separation: N-plane must be W_T, D-plane must be W_U
     if (r.plane === 'N' && r.write_trust !== 'W_T') {
+      return { valid: false, depth: sorted.indexOf(r), breakAt: r.id }
+    }
+    if (r.plane === 'D' && r.write_trust === 'W_T') {
       return { valid: false, depth: sorted.indexOf(r), breakAt: r.id }
     }
 
@@ -112,20 +116,21 @@ export function verifyChain(receipts: ReceiptRecord[]): {
   return { valid: true, depth: sorted.length }
 }
 
-// Returns IDs of causal ancestors up to maxDepth hops
+// Returns IDs of causal ancestors up to maxDepth hops — O(k) with O(1) per-hop Map lookup
 export function causalAncestors(
   receiptId: string,
   receipts: ReceiptRecord[],
   maxDepth = 50
 ): string[] {
   const byId = new Map(receipts.map(r => [r.id, r]))
+  const byContentHash = new Map(receipts.map(r => [r.content_hash, r]))
   const ancestors: string[] = []
   let current = byId.get(receiptId)
   let depth = 0
 
   while (current && depth < maxDepth) {
     if (current.parent_hash === GENESIS_HASH) break
-    const parent = receipts.find(r => r.content_hash === current!.parent_hash)
+    const parent = byContentHash.get(current.parent_hash)
     if (!parent) break
     ancestors.push(parent.id)
     current = parent

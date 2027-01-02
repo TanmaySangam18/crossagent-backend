@@ -1,4 +1,5 @@
-import { randomBytes, createHash } from 'crypto'
+import { randomBytes } from 'crypto'
+import { blake3 } from '@noble/hashes/blake3.js'
 // @noble/post-quantum v0.7.x subpath exports (node16 resolution requires .js)
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js'
@@ -14,18 +15,16 @@ export interface GenesisAnchor {
   anchorId: string
   publicKey: string        // hex-encoded ML-KEM-768 public key
   encapsulatedKey: string  // hex-encoded ciphertext
-  genesisHash: string      // BLAKE3-256 substitute (SHA-256)
+  genesisHash: string      // BLAKE3-256
   signature: string        // SLH-DSA-SHA2-128s signature over genesisHash
   algorithm: string        // 'ML-KEM-768+SLH-DSA-SHA2-128s'
   fisc: string             // FIPS compliance string
   createdAt: string
 }
 
-function sha256hex(data: string | Uint8Array): string {
-  const h = createHash('sha256')
-  if (typeof data === 'string') h.update(data)
-  else h.update(Buffer.from(data))
-  return h.digest('hex')
+function blake3hex(data: string | Uint8Array): string {
+  const input = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data)
+  return Buffer.from(blake3(input)).toString('hex')
 }
 
 export async function generateGenesisKeys(): Promise<GenesisKeys> {
@@ -47,7 +46,7 @@ export async function createGenesisAnchor(genesisContent: string): Promise<{
 }> {
   const anchorId = randomBytes(16).toString('hex')
   const createdAt = new Date().toISOString()
-  const genesisHash = sha256hex(`${genesisContent}:${anchorId}:${createdAt}`)
+  const genesisHash = blake3hex(`${genesisContent}:${anchorId}:${createdAt}`)
 
   // ML-KEM-768: key encapsulation (FIPS 203)
   const kemKeys = ml_kem768.keygen()

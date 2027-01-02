@@ -7,9 +7,21 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import { encrypt, safeDecrypt } from './crypto.js'
-import { buildReceipt, GENESIS_HASH, type IntentTag, type ReceiptRecord } from './merkle.js'
+import { buildReceipt, GENESIS_HASH, type IntentTag, type ReceiptRecord, type CapabilityPlane, type WriteTrust } from './merkle.js'
 import { sanitize } from './sanitizer.js'
 import 'dotenv/config'
+
+// ─── B-Kernel enforcement gate (Theorem 2: Non-Elevation) ────────────────────
+// Runtime guard: N-plane writes MUST be W_T. Any code path that violates this
+// is rejected here — not just in the post-hoc chain verifier.
+function bKernelGate(plane: CapabilityPlane, writeTrust: WriteTrust): void {
+  if (plane === 'N' && writeTrust !== 'W_T') {
+    throw new Error('B-Kernel: N-plane writes require W_T trust. Theorem 2 (Non-Elevation): φ(N) is invariant under W_U writes.')
+  }
+  if (plane === 'D' && writeTrust === 'W_T') {
+    throw new Error('B-Kernel: W_T trust is reserved for N-plane normative writes. D-plane uses W_U.')
+  }
+}
 
 // ─── Supabase client ──────────────────────────────────────────────────────────
 
@@ -182,6 +194,7 @@ export async function addMemory({
         : safeContent
 
       // Build Merkle receipt (D-plane, W_U — untrusted write)
+      bKernelGate('D', 'W_U')
       const parentHash = await getLatestReceiptHash(userId)
       const receipt = buildReceipt({
         content: safeContent,
@@ -697,6 +710,7 @@ export async function addNorm(
   const scan = sanitize(content)
   if (scan.blocked) throw new Error(`Norm blocked by VPI sanitizer (risk=${scan.riskScore}): ${scan.stripped.join(', ')}`)
 
+  bKernelGate('N', 'W_T')
   const parentHash = await getLatestReceiptHash(userId)
   const receipt = buildReceipt({
     content: scan.sanitized,

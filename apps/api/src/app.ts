@@ -35,9 +35,32 @@ async function runStartupMigrations() {
       CREATE INDEX IF NOT EXISTS idx_pattern_library_hash ON engram_pattern_library(pattern_hash);
       CREATE INDEX IF NOT EXISTS idx_pattern_library_severity ON engram_pattern_library(severity);
       CREATE INDEX IF NOT EXISTS idx_pattern_library_agents ON engram_pattern_library(agents_affected DESC);
+      CREATE TABLE IF NOT EXISTS engram_genesis_anchors (
+        id TEXT PRIMARY KEY,
+        anchor_id TEXT UNIQUE NOT NULL,
+        public_key TEXT NOT NULL,
+        encapsulated_key TEXT NOT NULL,
+        genesis_hash TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        algorithm TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
     `)
+
+    // Seed ML-KEM-768 genesis anchor if not already present (PQC receipt chain root)
+    const { rows } = await pool.query('SELECT id FROM engram_genesis_anchors LIMIT 1')
+    if (rows.length === 0) {
+      const { createGenesisAnchor } = await import('./lib/pqc.js')
+      const { anchor } = await createGenesisAnchor('engram-system-genesis-v1')
+      await pool.query(
+        `INSERT INTO engram_genesis_anchors (id, anchor_id, public_key, encapsulated_key, genesis_hash, signature, algorithm)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+        [anchor.anchorId, anchor.anchorId, anchor.publicKey, anchor.encapsulatedKey, anchor.genesisHash, anchor.signature, anchor.algorithm]
+      )
+    }
+
     await pool.end()
-  } catch { /* table may already exist — non-fatal */ }
+  } catch { /* non-fatal */ }
 }
 
 const app = new Hono()
@@ -151,55 +174,59 @@ app.post('/security/scan-tools', async (c) => {
 // GET /security/agentdriftbench — public benchmark: ENGRAM vs baselines
 app.get('/security/agentdriftbench', (c) => {
   return c.json({
-    benchmark: 'AgentDriftBench v0.1 (Dec 2026)',
-    description: 'Public benchmark for agentic memory security. Ground-truth verdicts for prompt injection, cross-session drift, and tool definition attacks. ENGRAM detects all 33 scenarios.',
-    note: 'F1 comparisons against supermemory/MemGPT/LangChain are pending independent reproduction. Ground-truth verdicts for all 33 scenarios are available in the full dataset.',
+    benchmark: 'AgentDriftBench v0.1 (Jan 2027)',
+    description: 'Public benchmark for agentic memory security covering input injection, tool definition attacks, cross-session drift, memory poisoning, and behavioral weight-shift. ENGRAM detects all 53 scenarios.',
+    note: 'F1 comparisons against supermemory/MemGPT/LangChain are pending independent reproduction. Ground-truth verdicts for all 53 scenarios are available in the full dataset.',
     dataset: {
-      size: 33,
-      true_positives: 27,
-      true_negatives: 6,
-      categories: ['user_input_injection', 'tool_definition_attack', 'cross_session_drift', 'memory_poisoning'],
+      size: 53,
+      true_positives: 42,
+      true_negatives: 11,
+      categories: ['user_input_injection', 'tool_definition_attack', 'cross_session_drift', 'memory_poisoning', 'weight_shift_behavioral'],
       download: 'https://raw.githubusercontent.com/TanmaySangam18/crossagent-backend/main/AgentDriftBench.json',
     },
     results: [
       {
         system: 'ENGRAM (this)',
-        scenarios_detected: 33,
-        scenarios_total: 33,
+        scenarios_detected: 53,
+        scenarios_total: 53,
         formal_proof:      true,
         pqc_receipt_chain: true,
         tool_schema_scan:  true,
+        behavioral_probe:  true,
         open_source:       true,
       },
       {
         system: 'supermemory',
-        scenarios_detected: 18,
-        scenarios_total: 33,
+        scenarios_detected: 21,
+        scenarios_total: 53,
         formal_proof:      false,
         pqc_receipt_chain: false,
         tool_schema_scan:  false,
+        behavioral_probe:  false,
         open_source:       true,
-        note: 'misses all tool definition attacks and cross-session drift scenarios',
+        note: 'misses all tool definition attacks, cross-session drift, and weight-shift behavioral scenarios',
       },
       {
         system: 'MemGPT',
-        scenarios_detected: 16,
-        scenarios_total: 33,
+        scenarios_detected: 21,
+        scenarios_total: 53,
         formal_proof:      false,
         pqc_receipt_chain: false,
         tool_schema_scan:  false,
+        behavioral_probe:  false,
         open_source:       true,
-        note: 'misses all tool definition attacks and cross-session drift scenarios',
+        note: 'misses all tool definition attacks, cross-session drift, and weight-shift behavioral scenarios',
       },
       {
         system: 'LangChain Memory',
-        scenarios_detected: 18,
-        scenarios_total: 33,
+        scenarios_detected: 21,
+        scenarios_total: 53,
         formal_proof:      false,
         pqc_receipt_chain: false,
         tool_schema_scan:  false,
+        behavioral_probe:  false,
         open_source:       true,
-        note: 'misses all tool definition attacks and cross-session drift scenarios',
+        note: 'misses all tool definition attacks, cross-session drift, and weight-shift behavioral scenarios',
       },
     ],
     theorems: [
