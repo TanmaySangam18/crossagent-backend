@@ -64,20 +64,20 @@ app.get('/', async (c) => {
 
 app.get('/health', (c) => c.json({ status: 'ok', ts: Date.now() }))
 
-// OAuth 2.0 Authorization Server Metadata (RFC 8414)
-// Required for Claude Desktop, ChatGPT, Cursor auto-discovery
+// Authorization Server Metadata — ENGRAM uses Bearer token auth (API keys)
 app.get('/.well-known/oauth-authorization-server', (c) => {
   const base = 'https://backend-wine-phi-85.vercel.app'
   return c.json({
     issuer: base,
-    authorization_endpoint: `${base}/mcp/oauth/authorize`,
     token_endpoint: `${base}/mcp/oauth/token`,
-    scopes_supported: ['memory:read', 'memory:write', 'security:read'],
-    response_types_supported: ['code'],
-    grant_types_supported: ['authorization_code'],
     token_endpoint_auth_methods_supported: ['none'],
+    grant_types_supported: ['urn:ietf:params:oauth:grant-type:api-key'],
+    scopes_supported: ['memory:read', 'memory:write', 'security:read'],
     service_documentation: 'https://crossagentsi.vercel.app/docs',
+    authorization_details_types_supported: ['api_key'],
     ui_locales_supported: ['en'],
+    // ENGRAM auth: use your API key as Bearer token — get one at /dashboard
+    registration_endpoint: 'https://crossagentsi.vercel.app/dashboard',
   })
 })
 
@@ -112,8 +112,10 @@ app.post('/security/scan', async (c) => {
     return c.json({
       score: result.score,
       verdict: result.verdict,
-      vectors: [...new Set(result.flags.map(f => f.type))],
-      flagged: result.flags.map(f => f.matched),
+      flags: result.flags,
+      summary: result.flags.length > 0
+        ? `${result.flags.length} injection vector${result.flags.length > 1 ? 's' : ''} detected.`
+        : 'No injection vectors detected.',
       scanned_at: new Date().toISOString(),
     })
   } catch (e: any) {
