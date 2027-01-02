@@ -164,6 +164,55 @@ team.post('/invite', async (c) => {
   }
 })
 
+// DELETE /team/members/:memberId — owner removes a member
+team.delete('/members/:memberId', async (c) => {
+  const userId = c.get('userId')
+  const memberId = c.req.param('memberId')
+  try {
+    await ensureSchema()
+    const myTeam = await findTeam(userId)
+    if (!myTeam || myTeam.owner_id !== userId)
+      return c.json({ error: 'Not authorized' }, 403)
+
+    const p = pool()
+    const { rows } = await p.query(
+      `SELECT * FROM engram_team_members WHERE id=$1 AND team_id=$2`,
+      [memberId, myTeam.id]
+    )
+    if (!rows.length) return c.json({ error: 'Member not found' }, 404)
+    if (rows[0].role === 'owner') return c.json({ error: 'Cannot remove owner' }, 400)
+
+    await p.query(`DELETE FROM engram_team_members WHERE id=$1`, [memberId])
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// DELETE /team/invite/:inviteId — owner revokes a pending invite
+team.delete('/invite/:inviteId', async (c) => {
+  const userId = c.get('userId')
+  const inviteId = c.req.param('inviteId')
+  try {
+    await ensureSchema()
+    const myTeam = await findTeam(userId)
+    if (!myTeam || myTeam.owner_id !== userId)
+      return c.json({ error: 'Not authorized' }, 403)
+
+    const p = pool()
+    const { rows } = await p.query(
+      `SELECT * FROM engram_team_members WHERE id=$1 AND team_id=$2 AND status='pending'`,
+      [inviteId, myTeam.id]
+    )
+    if (!rows.length) return c.json({ error: 'Invite not found' }, 404)
+
+    await p.query(`DELETE FROM engram_team_members WHERE id=$1`, [inviteId])
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
 // POST /team/accept — accept invite by token
 team.post('/accept', async (c) => {
   const userId = c.get('userId')
